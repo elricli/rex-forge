@@ -5,9 +5,9 @@ import type { ForgeRef, Platform, RefKind, RepoContext } from "./types.ts";
  */
 
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
-const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
-const CROSS_RE = /(?:^|[\s([{"'`])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)([#!])(\d{1,6})(?=$|[\s.,;:!?)\]}"'`/])/g;
-const LOCAL_RE = /(?:^|[\s([{"'`:/,])([#!])(\d{1,6})(?=$|[\s.,;:!?)\]}"'`/])/g;
+const URL_RE = /https?:\/\/[^\s<>"'`)\]}，。、：；！？（）【】《》「」『』“”‘’]+/g;
+const CROSS_RE = /(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)([#!])(\d{1,6})(?![A-Za-z0-9_])/g;
+const LOCAL_RE = /(?<![A-Za-z0-9_&#])([#!])(\d{1,6})(?![A-Za-z0-9_])/g;
 const SOURCE_EXT_RE = /\.(?:js|ts|jsx|tsx|py|go|rs|rb|java|c|cpp|h|md|json|yaml|yml|toml|lua|sh|css|html)$/i;
 
 export function stripAnsi(text: string | null | undefined): string {
@@ -20,7 +20,7 @@ export function stripAnsi(text: string | null | undefined): string {
  */
 export function parseForgeUrl(rawUrl: string | null | undefined): ForgeRef | null {
   if (!rawUrl || typeof rawUrl !== "string") return null;
-  const cleaned = rawUrl.trim().replace(/[),.;:'"`\]>]+$/, "");
+  const cleaned = rawUrl.trim().replace(/[),.;:'"`\]>}，。、：；！？（）【】《》「」『』“”‘’]+$/, "");
   let url: URL;
   try {
     url = new URL(cleaned);

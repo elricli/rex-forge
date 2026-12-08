@@ -115,3 +115,26 @@ test("extractReferences merges GitHub shorthand and full URL for the same number
   assert.equal(refs[1].number, 2601);
   assert.equal(refs[1].kind, "issue");
 });
+
+test("extractReferences handles CJK fullwidth punctuation around #N and URLs", () => {
+  const sample = [
+    "已通过 jj 提交并推送至 origin/main，#4 已自动关闭。",
+    "按 #2 的分阶段顺序，下一个要处理的是 #5：",
+    "• #5：feat(desktop)（seekspace-ai/bmo#5 https://github.com/seekspace-ai/bmo/issues/5）",
+    "• 接续已完成的 #3（Phase 1）和 #4（Phase 2）",
+    "• #6：Phase 4（依赖 #5）",
+    "• #7：ci: 配置流水线",
+    "• #1：产品探讨 Issue",
+  ].join("\n");
+
+  const refs = extractReferences(sample, {
+    platform: "github",
+    host: "github.com",
+    repo: "seekspace-ai/bmo",
+  });
+
+  const nums = refs.map((r) => r.number).sort((a, b) => a - b);
+  assert.deepEqual(nums, [1, 2, 3, 4, 5, 6, 7]);
+  const ref5 = refs.find((r) => r.number === 5);
+  assert.equal(ref5?.url, "https://github.com/seekspace-ai/bmo/issues/5");
+});
