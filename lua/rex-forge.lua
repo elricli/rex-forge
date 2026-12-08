@@ -232,16 +232,15 @@ rex.action{
     local short_repo = (r.repo and r.repo:match("([^/]+)$")) or r.host or r.platform
     local ref_part = string.format("%s %s%d", kind_label, sigil, r.number or 0)
     local subtitle = (type(r.state) == "string" and r.state ~= "")
-      and string.format("%s · %s", ref_part, r.state)
-      or ref_part
+      and string.format("%s · %s · %s", ref_part, r.state, short_repo)
+      or string.format("%s · %s", ref_part, short_repo)
     local raw_title = (type(r.title) == "string" and r.title ~= "") and r.title or (r.context or ref_part)
-    local title = truncate_text(raw_title, 42)
+    local title = truncate_text(raw_title, 56)
 
     table.insert(items, {
       id = id,
       title = title,
       subtitle = subtitle,
-      detail = short_repo,
     })
     by_id[id] = r
   end
