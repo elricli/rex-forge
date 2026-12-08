@@ -205,14 +205,10 @@ rex.action{
 
   local res = rex.exec(scan_argv, { env = { PATH = SAFE_PATH }, stdin = text, timeout = 6 })
   local refs = {}
-  local current_repo = nil
   if res and res.stdout and res.stdout ~= "" then
     local ok, decoded = pcall(rex.json.decode, res.stdout)
     if ok and type(decoded) == "table" and type(decoded.refs) == "table" then
       refs = decoded.refs
-      if type(decoded.repoContext) == "table" and type(decoded.repoContext.repo) == "string" then
-        current_repo = decoded.repoContext.repo:lower()
-      end
     end
   end
 
@@ -231,29 +227,16 @@ rex.action{
   local by_id = {}
   for idx, r in ipairs(refs) do
     local id = tostring(idx)
-    local sigil = (r.platform == "gitlab" and r.kind == "mr") and "!" or "#"
-    local kind_prefix = r.kind == "pr" and "PR " or (r.kind == "mr" and "MR " or (r.kind == "issue" and "Issue " or ""))
+    local badge_sigil = (r.kind == "pr" or r.kind == "mr") and "!" or "#"
     local short_repo = (r.repo and r.repo:match("([^/]+)$")) or r.host or r.platform
-    local same_repo = (not r.repo) or (current_repo ~= nil and r.repo:lower() == current_repo)
-
-    local title
-    local detail
-    if same_repo then
-      title = string.format("%s%s%d", kind_prefix, sigil, r.number or 0)
-      detail = string.format("%s · L%d", short_repo, r.line or 0)
-    else
-      title = string.format("%s%s%s%d", kind_prefix, short_repo, sigil, r.number or 0)
-      detail = string.format("%s · L%d", r.repo or r.host or r.platform, r.line or 0)
-    end
-
-    local raw_sub = (type(r.title) == "string" and r.title ~= "") and r.title or (r.context or "")
-    local subtitle = truncate_text(raw_sub, 44)
+    local ref_label = string.format("%s/%s%d", short_repo, badge_sigil, r.number or 0)
+    local raw_title = (type(r.title) == "string" and r.title ~= "") and r.title or (r.context or ref_label)
+    local title = truncate_text(raw_title, 30)
 
     table.insert(items, {
       id = id,
       title = title,
-      subtitle = subtitle,
-      detail = detail,
+      detail = ref_label,
     })
     by_id[id] = r
   end
