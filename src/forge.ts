@@ -303,14 +303,26 @@ export async function fetchForgeDiff(
 }
 
 interface TitleCacheEntry {
-  title: string;
+  exists: boolean;
+  title?: string;
   kind?: "issue" | "pr" | "mr";
   url?: string;
+  error?: string;
   ts: number;
+}
+
+export interface VerifyRefResult {
+  exists: boolean;
+  definite: boolean;
+  title?: string;
+  kind?: "issue" | "pr" | "mr";
+  url?: string;
+  error?: string;
 }
 
 const TITLE_CACHE_PATH = path.join(os.tmpdir(), "rex-forge-title-cache.json");
 const TITLE_CACHE_TTL_MS = 5 * 60 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 2 * 60 * 1000;
 
 function readTitleCache(): Record<string, TitleCacheEntry> {
   try {
@@ -319,7 +331,9 @@ function readTitleCache(): Record<string, TitleCacheEntry> {
     const now = Date.now();
     const fresh: Record<string, TitleCacheEntry> = {};
     for (const [k, v] of Object.entries(parsed)) {
-      if (v && typeof v.title === "string" && typeof v.ts === "number" && now - v.ts < TITLE_CACHE_TTL_MS) {
+      if (!v || typeof v.exists !== "boolean" || typeof v.ts !== "number") continue;
+      const ttl = v.exists ? TITLE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
+      if (now - v.ts < ttl) {
         fresh[k] = v;
       }
     }
@@ -337,12 +351,30 @@ function writeTitleCache(cache: Record<string, TitleCacheEntry>): void {
   }
 }
 
-async function fetchRefTitle(
+function getRefCacheKey(ref: ForgeRef): string {
+  return `${ref.platform}:${ref.host}/${ref.repo || "_local"}:${ref.platform === "gitlab" ? ref.kind : "any"}:${ref.number}`.toLowerCase();
+}
+
+function firstErrorLine(stderr: string): string {
+  const line = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  return line || "Unknown error";
+}
+
+async function fetchRefVerification(
   ref: ForgeRef,
   cwd: string | undefined,
   timeout: number
-): Promise<TitleCacheEntry | null> {
-  if (!ref.repo) return null;
+): Promise<VerifyRefResult> {
+  if (!ref.repo) {
+    return {
+      exists: false,
+      definite: true,
+      error: `Reference "${ref.raw}" has no repository context. Run inside a git repo or specify owner/repo#N.`,
+    };
+  }
 
   if (ref.platform === "github") {
     const args = ["api", `repos/${ref.repo}/issues/${ref.number}`];
@@ -350,81 +382,170 @@ async function fetchRefTitle(
       args.push("--hostname", ref.host);
     }
     const res = await runCli("gh", args, { cwd, timeout });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const notFound = /404|Not Found/i.test(res.stderr);
+      return {
+        exists: false,
+        definite: notFound,
+        error: notFound
+          ? `GitHub #${ref.number} not found in ${ref.repo}`
+          : firstErrorLine(res.stderr),
+      };
+    }
     try {
       const data = JSON.parse(res.stdout) as {
         title?: string;
         html_url?: string;
         pull_request?: unknown;
       };
-      if (!data.title) return null;
       return {
+        exists: true,
+        definite: true,
         title: data.title,
         kind: data.pull_request ? "pr" : "issue",
         url: data.html_url,
-        ts: Date.now(),
       };
     } catch {
-      return null;
+      return { exists: false, definite: false, error: `Invalid response from gh for ${ref.repo}#${ref.number}` };
     }
   }
 
   const repoArg = glabRepoArg(ref);
   const baseArgs = repoArg ? ["-R", repoArg] : [];
   const sub = ref.kind === "mr" ? "mr" : "issue";
+  const sigil = sub === "mr" ? "!" : "#";
   const res = await runCli("glab", [sub, "view", String(ref.number), ...baseArgs, "-F", "json"], { cwd, timeout });
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const notFound = /404|Not Found|does not exist/i.test(res.stderr);
+    return {
+      exists: false,
+      definite: notFound,
+      error: notFound
+        ? `GitLab ${sigil}${ref.number} not found in ${ref.repo}`
+        : firstErrorLine(res.stderr),
+    };
+  }
   try {
     const data = JSON.parse(res.stdout) as { title?: string; web_url?: string };
-    if (!data.title) return null;
     return {
+      exists: true,
+      definite: true,
       title: data.title,
       kind: sub === "mr" ? "mr" : "issue",
       url: data.web_url,
-      ts: Date.now(),
     };
   } catch {
-    return null;
+    return { exists: false, definite: false, error: `Invalid response from glab for ${ref.repo}${sigil}${ref.number}` };
   }
+}
+
+/**
+ * Verify a single reference exists on GitHub/GitLab (with short-lived cache).
+ */
+export async function verifyRef(
+  ref: ForgeRef,
+  opts: { cwd?: string; timeout?: number } = {}
+): Promise<VerifyRefResult> {
+  if (!ref.repo) {
+    return {
+      exists: false,
+      definite: true,
+      error: `Reference "${ref.raw}" has no repository context. Run inside a git repo or specify owner/repo#N.`,
+    };
+  }
+
+  const cache = readTitleCache();
+  const cacheKey = getRefCacheKey(ref);
+  const cached = cache[cacheKey];
+  if (cached) {
+    return {
+      exists: cached.exists,
+      definite: true,
+      title: cached.title,
+      kind: cached.kind,
+      url: cached.url,
+      error: cached.error,
+    };
+  }
+
+  const result = await fetchRefVerification(ref, opts.cwd, opts.timeout ?? 5000);
+  if (result.definite) {
+    cache[cacheKey] = {
+      exists: result.exists,
+      title: result.title,
+      kind: result.kind,
+      url: result.url,
+      error: result.error,
+      ts: Date.now(),
+    };
+    writeTitleCache(cache);
+  }
+  return result;
 }
 
 /**
  * Enrich up to `limit` references with their remote Issue/PR/MR titles in parallel,
  * backed by a short-lived tmp cache so repeated picker opens are instant.
+ * When `verify` is true, non-existent or repo-less references are filtered out.
  */
 export async function enrichRefTitles(
   refs: ForgeRef[],
-  opts: { cwd?: string; limit?: number; timeout?: number } = {}
+  opts: { cwd?: string; limit?: number; timeout?: number; verify?: boolean } = {}
 ): Promise<ForgeRef[]> {
   const limit = opts.limit ?? 8;
   const timeout = opts.timeout ?? 2500;
+  const verify = Boolean(opts.verify);
   const cache = readTitleCache();
   let dirty = false;
 
-  const targets = refs.slice(0, limit);
+  const candidates = verify ? refs.filter((r) => Boolean(r.repo)).slice(0, limit) : refs.slice(0, limit);
+  const keep = new Map<ForgeRef, boolean>();
+
   await Promise.allSettled(
-    targets.map(async (ref) => {
-      if (!ref.repo) return;
-      const cacheKey = `${ref.platform}:${ref.host}/${ref.repo}:${ref.platform === "gitlab" ? ref.kind : "any"}:${ref.number}`.toLowerCase();
+    candidates.map(async (ref) => {
+      if (!ref.repo) {
+        keep.set(ref, false);
+        return;
+      }
+      const cacheKey = getRefCacheKey(ref);
       const cached = cache[cacheKey];
       if (cached) {
-        ref.title = cached.title;
-        if (ref.kind === "auto" && cached.kind) ref.kind = cached.kind;
-        if (!ref.url && cached.url) ref.url = cached.url;
+        if (cached.exists) {
+          if (cached.title) ref.title = cached.title;
+          if (ref.kind === "auto" && cached.kind) ref.kind = cached.kind;
+          if (!ref.url && cached.url) ref.url = cached.url;
+          keep.set(ref, true);
+        } else {
+          keep.set(ref, false);
+        }
         return;
       }
 
-      const fetched = await fetchRefTitle(ref, opts.cwd, timeout);
-      if (fetched) {
-        ref.title = fetched.title;
+      const fetched = await fetchRefVerification(ref, opts.cwd, timeout);
+      if (fetched.exists) {
+        if (fetched.title) ref.title = fetched.title;
         if (ref.kind === "auto" && fetched.kind) ref.kind = fetched.kind;
         if (!ref.url && fetched.url) ref.url = fetched.url;
-        cache[cacheKey] = fetched;
+        keep.set(ref, true);
+      } else {
+        keep.set(ref, false);
+      }
+
+      if (fetched.definite) {
+        cache[cacheKey] = {
+          exists: fetched.exists,
+          title: fetched.title,
+          kind: fetched.kind,
+          url: fetched.url,
+          error: fetched.error,
+          ts: Date.now(),
+        };
         dirty = true;
       }
     })
   );
 
   if (dirty) writeTitleCache(cache);
-  return refs;
+  if (!verify) return refs;
+  return candidates.filter((ref) => keep.get(ref) === true);
 }

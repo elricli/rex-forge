@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import { enrichRefTitles } from "../src/forge.ts";
+import { enrichRefTitles, verifyRef } from "../src/forge.ts";
 import { extractReferences, parseSingleTarget } from "../src/parser.ts";
 import { detectRepoFromCwd, normalizePwd } from "../src/repo.ts";
 import { openInRexPane } from "../src/rex.ts";
@@ -84,9 +84,9 @@ async function main(): Promise<void> {
 
   if (cmd === "scan") {
     const text = readStdinSync();
-    const refs = extractReferences(text, repoContext);
-    if (flags["with-titles"]) {
-      await enrichRefTitles(refs, { cwd });
+    let refs = extractReferences(text, repoContext);
+    if (flags["with-titles"] || flags["verify"]) {
+      refs = await enrichRefTitles(refs, { cwd, verify: Boolean(flags["verify"]) });
     }
     console.log(JSON.stringify({ repoContext, refs }));
     return;
@@ -120,6 +120,17 @@ async function main(): Promise<void> {
     if (!ref.repo) {
       console.error(`Reference "${ref.raw}" has no repository context. Run inside a git repo or specify owner/repo#N.`);
       process.exit(1);
+    }
+
+    if (!flags["skip-verify"]) {
+      const check = await verifyRef(ref, { cwd, timeout: 6000 });
+      if (!check.exists) {
+        console.error(check.error || `Reference "${ref.raw}" does not exist.`);
+        process.exit(1);
+      }
+      if (ref.kind === "auto" && check.kind) ref.kind = check.kind;
+      if (check.title) ref.title = check.title;
+      if (!ref.url && check.url) ref.url = check.url;
     }
 
     const dir = flagStr(flags, "direction") as OpenPaneOptions["direction"] | undefined;

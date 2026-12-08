@@ -179,7 +179,11 @@ local function open_ref(ctx, target_or_json, is_json, pwd)
     table.insert(argv, "--no-focus")
   end
 
-  rex.exec(argv, { env = { PATH = SAFE_PATH }, timeout = 15 })
+  local res = rex.exec(argv, { env = { PATH = SAFE_PATH }, timeout = 15 })
+  if not res or res.code ~= 0 then
+    local err = (res and res.stderr or ""):match("^%s*([^\r\n]+)") or "Failed to open reference"
+    error(err, 0)
+  end
 end
 
 rex.action{
@@ -193,7 +197,7 @@ rex.action{
   local pwd = get_block_pwd(ctx.block_id, ctx.session_id)
   local text = capture_block_text(ctx.block_id, ctx.session_id)
 
-  local scan_argv = { cfg.node, CLI_BIN, "scan", "--with-titles" }
+  local scan_argv = { cfg.node, CLI_BIN, "scan", "--with-titles", "--verify" }
   if pwd ~= "" then
     table.insert(scan_argv, "--cwd")
     table.insert(scan_argv, pwd)
