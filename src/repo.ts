@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import type { Platform, RepoContext } from "./types.ts";
 
 /**
@@ -78,25 +79,95 @@ function runGit(args: string[], cwd: string): string | null {
   }
 }
 
+function findGitDirFast(startDir: string): { rootDir: string; gitDir: string } | null {
+  let dir = path.resolve(startDir);
+  while (true) {
+    const dotGit = path.join(dir, ".git");
+    try {
+      const stat = fs.statSync(dotGit);
+      if (stat.isDirectory()) {
+        return { rootDir: dir, gitDir: dotGit };
+      }
+      if (stat.isFile()) {
+        const content = fs.readFileSync(dotGit, "utf8");
+        const m = content.match(/^gitdir:\s*(.+)$/m);
+        if (m) {
+          const resolved = path.resolve(dir, m[1].trim());
+          // For worktrees, commondir points to the main repo .git containing config
+          const commonDirFile = path.join(resolved, "commondir");
+          if (fs.existsSync(commonDirFile)) {
+            const rel = fs.readFileSync(commonDirFile, "utf8").trim();
+            return { rootDir: dir, gitDir: path.resolve(resolved, rel) };
+          }
+          return { rootDir: dir, gitDir: resolved };
+        }
+      }
+    } catch {
+      // not here, walk up
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function readRemoteUrlFromConfig(gitDir: string): string | null {
+  const configPath = path.join(gitDir, "config");
+  let text: string;
+  try {
+    text = fs.readFileSync(configPath, "utf8");
+  } catch {
+    return null;
+  }
+
+  const remotes = new Map<string, string>();
+  let currentRemote: string | null = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) {
+      const m = line.match(/^\[remote\s+"([^"]+)"\]$/);
+      currentRemote = m ? m[1] : null;
+      continue;
+    }
+    if (currentRemote) {
+      const eq = line.indexOf("=");
+      if (eq !== -1 && line.slice(0, eq).trim() === "url") {
+        remotes.set(currentRemote, line.slice(eq + 1).trim());
+      }
+    }
+  }
+
+  return remotes.get("origin") || remotes.get("upstream") || remotes.values().next().value || null;
+}
+
 /**
  * Detect git repository context (platform, host, repo, rootDir) from a working directory.
+ * Reads .git/config directly to avoid spawning git subprocesses, falling back to git CLI.
  */
 export function detectRepoFromCwd(rawCwd: string | null | undefined): RepoContext | null {
   const cwd = normalizePwd(rawCwd);
   if (!cwd || !fs.existsSync(cwd)) return null;
 
-  const rootDir = runGit(["rev-parse", "--show-toplevel"], cwd);
-  if (!rootDir) return null;
+  const fast = findGitDirFast(cwd);
+  let rootDir = fast?.rootDir || null;
+  let remoteUrl = fast ? readRemoteUrlFromConfig(fast.gitDir) : null;
 
-  let remoteUrl =
-    runGit(["remote", "get-url", "origin"], rootDir) ||
-    runGit(["remote", "get-url", "upstream"], rootDir);
+  if (!rootDir || !remoteUrl) {
+    rootDir = rootDir || runGit(["rev-parse", "--show-toplevel"], cwd);
+    if (!rootDir) return null;
 
-  if (!remoteUrl) {
-    const remotes = runGit(["remote"], rootDir);
-    const first = remotes?.split(/\r?\n/).find(Boolean);
-    if (first) {
-      remoteUrl = runGit(["remote", "get-url", first], rootDir);
+    remoteUrl =
+      remoteUrl ||
+      runGit(["remote", "get-url", "origin"], rootDir) ||
+      runGit(["remote", "get-url", "upstream"], rootDir);
+
+    if (!remoteUrl) {
+      const remotes = runGit(["remote"], rootDir);
+      const first = remotes?.split(/\r?\n/).find(Boolean);
+      if (first) {
+        remoteUrl = runGit(["remote", "get-url", first], rootDir);
+      }
     }
   }
 

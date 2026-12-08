@@ -5,9 +5,14 @@ import type { ForgeRef, Platform, RefKind, RepoContext } from "./types.ts";
  */
 
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
+const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/g;
+const CROSS_RE = /(?:^|[\s([{"'`])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)([#!])(\d{1,6})(?=$|[\s.,;:!?)\]}"'`/])/g;
+const LOCAL_RE = /(?:^|[\s([{"'`:/,])([#!])(\d{1,6})(?=$|[\s.,;:!?)\]}"'`/])/g;
+const SOURCE_EXT_RE = /\.(?:js|ts|jsx|tsx|py|go|rs|rb|java|c|cpp|h|md|json|yaml|yml|toml|lua|sh|css|html)$/i;
 
 export function stripAnsi(text: string | null | undefined): string {
-  return String(text || "").replace(ANSI_RE, "");
+  const str = String(text || "");
+  return str.includes("\x1b") ? str.replace(ANSI_RE, "") : str;
 }
 
 /**
@@ -113,66 +118,77 @@ export function extractReferences(
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx];
-    const occupied: Array<[number, number]> = [];
+    const hasHash = line.includes("#");
+    const hasBang = line.includes("!");
+    const hasProto = line.includes("://");
+    if (!hasHash && !hasBang && !hasProto) continue;
 
+    const occupied: Array<[number, number]> = [];
     const overlaps = (start: number, end: number): boolean =>
       occupied.some(([s, e]) => Math.max(s, start) < Math.min(e, end));
 
-    // 1. Full URLs
-    const urlRe = /https?:\/\/[^\s<>"'`)\]]+/g;
     let m: RegExpExecArray | null;
-    while ((m = urlRe.exec(line)) !== null) {
-      const parsed = parseForgeUrl(m[0]);
-      if (parsed) {
-        occupied.push([m.index, m.index + m[0].length]);
+
+    // 1. Full URLs
+    if (hasProto) {
+      URL_RE.lastIndex = 0;
+      while ((m = URL_RE.exec(line)) !== null) {
+        const parsed = parseForgeUrl(m[0]);
+        if (parsed) {
+          occupied.push([m.index, m.index + m[0].length]);
+          found.push({
+            ...parsed,
+            line: lineIdx + 1,
+            context: line.trim().slice(0, 90),
+            source: "url",
+          });
+        }
+      }
+    }
+
+    if (!hasHash && !hasBang) continue;
+
+    // 2. Cross-repo shorthand: owner/repo#123 or group/sub/repo!45
+    if (line.includes("/")) {
+      CROSS_RE.lastIndex = 0;
+      while ((m = CROSS_RE.exec(line)) !== null) {
+        const fullStart = m.index + (m[0].length - (m[1].length + 1 + m[3].length));
+        const fullEnd = fullStart + m[1].length + 1 + m[3].length;
+        if (overlaps(fullStart, fullEnd)) continue;
+
+        const repo = m[1];
+        const sigil = m[2];
+        const number = Number(m[3]);
+        if (number <= 0) continue;
+
+        if (SOURCE_EXT_RE.test(repo)) {
+          continue;
+        }
+
+        const isSubgroup = repo.split("/").length > 2;
+        const platform: Platform = sigil === "!" || isSubgroup ? "gitlab" : defaultPlatform;
+        const host = platform === defaultPlatform ? defaultHost : (platform === "gitlab" ? "gitlab.com" : "github.com");
+        const kind: RefKind = sigil === "!" ? "mr" : (platform === "gitlab" ? "issue" : "auto");
+
+        occupied.push([fullStart, fullEnd]);
         found.push({
-          ...parsed,
+          raw: `${repo}${sigil}${number}`,
+          platform,
+          host,
+          repo,
+          kind,
+          number,
           line: lineIdx + 1,
           context: line.trim().slice(0, 90),
-          source: "url",
+          source: "cross-repo",
+          key: `${platform}:${host}/${repo}:${kind}:${number}`,
         });
       }
     }
 
-    // 2. Cross-repo shorthand: owner/repo#123 or group/sub/repo!45
-    const crossRe = /(?:^|[\s([{"'`])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)([#!])(\d{1,6})(?=$|[\s.,;:!?)\]}"'`/])/g;
-    while ((m = crossRe.exec(line)) !== null) {
-      const fullStart = m.index + (m[0].length - (m[1].length + 1 + m[3].length));
-      const fullEnd = fullStart + m[1].length + 1 + m[3].length;
-      if (overlaps(fullStart, fullEnd)) continue;
-
-      const repo = m[1];
-      const sigil = m[2];
-      const number = Number(m[3]);
-      if (number <= 0) continue;
-
-      if (/\.(?:js|ts|jsx|tsx|py|go|rs|rb|java|c|cpp|h|md|json|yaml|yml|toml|lua|sh|css|html)$/i.test(repo)) {
-        continue;
-      }
-
-      const isSubgroup = repo.split("/").length > 2;
-      const platform: Platform = sigil === "!" || isSubgroup ? "gitlab" : defaultPlatform;
-      const host = platform === defaultPlatform ? defaultHost : (platform === "gitlab" ? "gitlab.com" : "github.com");
-      const kind: RefKind = sigil === "!" ? "mr" : (platform === "gitlab" ? "issue" : "auto");
-
-      occupied.push([fullStart, fullEnd]);
-      found.push({
-        raw: `${repo}${sigil}${number}`,
-        platform,
-        host,
-        repo,
-        kind,
-        number,
-        line: lineIdx + 1,
-        context: line.trim().slice(0, 90),
-        source: "cross-repo",
-        key: `${platform}:${host}/${repo}:${kind}:${number}`,
-      });
-    }
-
     // 3. Local shorthand: #123 or !45
-    const localRe = /(?:^|[\s([{"'`:/,])([#!])(\d{1,6})(?=$|[\s.,;:!?)\]}"'`/])/g;
-    while ((m = localRe.exec(line)) !== null) {
+    LOCAL_RE.lastIndex = 0;
+    while ((m = LOCAL_RE.exec(line)) !== null) {
       const sigilOffset = m[0].indexOf(m[1]);
       const start = m.index + sigilOffset;
       const end = start + 1 + m[2].length;

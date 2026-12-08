@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import { enrichRefTitles, verifyRef } from "../src/forge.ts";
 import { extractReferences, parseSingleTarget } from "../src/parser.ts";
 import { detectRepoFromCwd, normalizePwd } from "../src/repo.ts";
-import { openInRexPane } from "../src/rex.ts";
-import { runViewer } from "../src/viewer.ts";
 import type { ForgeRef, OpenPaneOptions, PaneState } from "../src/types.ts";
 
 interface ParsedArgs {
@@ -43,9 +40,23 @@ function flagStr(flags: Record<string, string | boolean>, key: string): string |
   return typeof val === "string" ? val : undefined;
 }
 
-function readStdinSync(): string {
+const MAX_SCAN_BYTES = 256 * 1024;
+
+async function readStdin(maxTailBytes?: number): Promise<string> {
   if (process.stdin.isTTY) return "";
-  return fs.readFileSync(0, "utf8");
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    chunks.push(buf);
+    total += buf.length;
+  }
+  if (total === 0) return "";
+  const full = Buffer.concat(chunks, total);
+  if (maxTailBytes && full.length > maxTailBytes) {
+    return full.subarray(full.length - maxTailBytes).toString("utf8");
+  }
+  return full.toString("utf8");
 }
 
 function printUsage(): void {
@@ -83,9 +94,10 @@ async function main(): Promise<void> {
   const repoContext = detectRepoFromCwd(cwd);
 
   if (cmd === "scan") {
-    const text = readStdinSync();
+    const text = await readStdin(MAX_SCAN_BYTES);
     let refs = extractReferences(text, repoContext);
     if (flags["with-titles"] || flags["verify"]) {
+      const { enrichRefTitles } = await import("../src/forge.ts");
       refs = await enrichRefTitles(refs, { cwd, verify: Boolean(flags["verify"]) });
     }
     console.log(JSON.stringify({ repoContext, refs }));
@@ -93,7 +105,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "parse") {
-    const target = positional[0] || readStdinSync();
+    const target = positional[0] || (await readStdin());
     const ref = parseSingleTarget(target, repoContext);
     if (!ref) {
       console.log(JSON.stringify({ ok: false, ref: null }));
@@ -123,6 +135,7 @@ async function main(): Promise<void> {
     }
 
     if (!flags["skip-verify"]) {
+      const { verifyRef } = await import("../src/forge.ts");
       const check = await verifyRef(ref, { cwd, timeout: 6000 });
       if (!check.exists) {
         console.error(check.error || `Reference "${ref.raw}" does not exist.`);
@@ -135,6 +148,7 @@ async function main(): Promise<void> {
 
     const dir = flagStr(flags, "direction") as OpenPaneOptions["direction"] | undefined;
     const ratioStr = flagStr(flags, "ratio");
+    const { openInRexPane } = await import("../src/rex.ts");
 
     const result = openInRexPane({
       ref,
@@ -152,6 +166,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "view") {
+    const { runViewer } = await import("../src/viewer.ts");
     const stateFile = flagStr(flags, "state-file");
     if (stateFile) {
       const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as PaneState;

@@ -382,7 +382,7 @@ export interface VerifyRefResult {
 }
 
 const TITLE_CACHE_PATH = path.join(os.tmpdir(), "rex-forge-title-cache.json");
-const TITLE_CACHE_TTL_MS = 5 * 60 * 1000;
+const TITLE_CACHE_TTL_MS = 15 * 60 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 2 * 60 * 1000;
 
 function readTitleCache(): Record<string, TitleCacheEntry> {
