@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { CheckItem, CommentItem, DiffResult, FetchResult, ForgeItem, ForgeRef, ReviewItem } from "./types.ts";
+import type { CheckItem, CommentItem, DiffResult, FetchResult, ForgeItem, ForgeRef, ForgeRelation, MyForgeItem, RepoContext, ReviewItem } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -944,4 +944,213 @@ export async function enrichRefTitles(
   }
   if (!verify) return refs;
   return candidates.filter((ref) => keep.get(ref) === true);
+}
+
+/**
+ * Fetch Issues and PRs/MRs in the current repository created by, assigned to,
+ * or involving the authenticated user.
+ */
+export async function fetchMyForgeItems(
+  repoContext: RepoContext,
+  opts: { cwd?: string; includeClosed?: boolean; timeout?: number } = {}
+): Promise<FetchResult<{ viewer: string; items: MyForgeItem[] }>> {
+  const timeout = opts.timeout ?? 15000;
+
+  if (repoContext.platform === "github") {
+    const stateFilter = opts.includeClosed ? "" : " is:open";
+    const searchQuery = `repo:${repoContext.repo}${stateFilter} involves:@me sort:updated-desc`;
+    const query = `query($q: String!) {
+      viewer { login }
+      search(query: $q, type: ISSUE, first: 40) {
+        nodes {
+          __typename
+          ... on Issue {
+            number title state url updatedAt
+            author { login }
+            assignees(first: 10) { nodes { login } }
+            labels(first: 10) { nodes { name } }
+          }
+          ... on PullRequest {
+            number title state isDraft url updatedAt
+            author { login }
+            assignees(first: 10) { nodes { login } }
+            labels(first: 10) { nodes { name } }
+            reviewRequests(first: 10) {
+              nodes {
+                requestedReviewer {
+                  ... on User { login }
+                }
+              }
+            }
+          }
+        }
+      }
+    }`;
+
+    const args = ["api", "graphql", "-f", `query=${query}`, "-f", `q=${searchQuery}`];
+    if (repoContext.host && repoContext.host !== "github.com") {
+      args.push("--hostname", repoContext.host);
+    }
+
+    const res = await runCli("gh", args, { cwd: opts.cwd, timeout });
+    if (!res.ok) {
+      return { ok: false, error: firstErrorLine(res.stderr) };
+    }
+
+    try {
+      const payload = JSON.parse(res.stdout) as {
+        data?: {
+          viewer?: { login?: string };
+          search?: {
+            nodes?: Array<{
+              __typename?: string;
+              number?: number;
+              title?: string;
+              state?: string;
+              isDraft?: boolean;
+              url?: string;
+              updatedAt?: string;
+              author?: { login?: string } | null;
+              assignees?: { nodes?: Array<{ login?: string }> } | null;
+              labels?: { nodes?: Array<{ name?: string }> } | null;
+              reviewRequests?: { nodes?: Array<{ requestedReviewer?: { login?: string } | null }> } | null;
+            } | null>;
+          };
+        };
+      };
+
+      const viewer = (payload.data?.viewer?.login || "").toLowerCase();
+      const items: MyForgeItem[] = [];
+      for (const n of payload.data?.search?.nodes || []) {
+        if (!n || typeof n.number !== "number") continue;
+        const kind = n.__typename === "PullRequest" ? "pr" : "issue";
+        const author = n.author?.login || "unknown";
+        const assignees = (n.assignees?.nodes || []).map((a) => a.login || "").filter(Boolean);
+        const labels = (n.labels?.nodes || []).map((l) => l.name || "").filter(Boolean);
+        const reviewers = (n.reviewRequests?.nodes || [])
+          .map((r) => r.requestedReviewer?.login || "")
+          .filter(Boolean);
+        const state = normalizeRefState(n.state, n.isDraft) || "open";
+
+        const relations: ForgeRelation[] = [];
+        if (viewer && assignees.some((a) => a.toLowerCase() === viewer)) relations.push("assigned");
+        if (viewer && author.toLowerCase() === viewer) relations.push("created");
+        if (viewer && reviewers.some((r) => r.toLowerCase() === viewer)) relations.push("review");
+        if (relations.length === 0) relations.push("involved");
+
+        items.push({
+          ref: {
+            raw: `#${n.number}`,
+            platform: "github",
+            host: repoContext.host,
+            repo: repoContext.repo,
+            kind,
+            number: n.number,
+            title: n.title || "",
+            state,
+            url: n.url,
+            key: `github:${repoContext.host}/${repoContext.repo}:${kind}:${n.number}`,
+          },
+          title: n.title || "(untitled)",
+          state,
+          author,
+          assignees,
+          labels,
+          updatedAt: n.updatedAt,
+          relations,
+        });
+      }
+
+      return { ok: true, item: { viewer: payload.data?.viewer?.login || "me", items } };
+    } catch {
+      return { ok: false, error: "Invalid JSON response from GitHub GraphQL search" };
+    }
+  }
+
+  // GitLab: fetch assigned + created issues and MRs in parallel
+  const encoded = encodeURIComponent(repoContext.repo);
+  const stateParam = opts.includeClosed ? "all" : "opened";
+  const hostArgs = repoContext.host && repoContext.host !== "gitlab.com" ? ["--hostname", repoContext.host] : [];
+
+  const endpoints: Array<{ kind: "issue" | "mr"; relation: ForgeRelation; url: string }> = [
+    { kind: "issue", relation: "assigned", url: `projects/${encoded}/issues?scope=assigned_to_me&state=${stateParam}&per_page=30` },
+    { kind: "issue", relation: "created", url: `projects/${encoded}/issues?scope=created_by_me&state=${stateParam}&per_page=30` },
+    { kind: "mr", relation: "assigned", url: `projects/${encoded}/merge_requests?scope=assigned_to_me&state=${stateParam}&per_page=30` },
+    { kind: "mr", relation: "created", url: `projects/${encoded}/merge_requests?scope=created_by_me&state=${stateParam}&per_page=30` },
+  ];
+
+  const settled = await Promise.all(
+    endpoints.map(async (ep) => {
+      const res = await runCli("glab", ["api", ep.url, ...hostArgs], { cwd: opts.cwd, timeout });
+      return { ep, res };
+    })
+  );
+
+  const byKey = new Map<string, MyForgeItem>();
+  let anySuccess = false;
+  let lastErr = "";
+
+  for (const { ep, res } of settled) {
+    if (!res.ok) {
+      lastErr = firstErrorLine(res.stderr);
+      continue;
+    }
+    anySuccess = true;
+    try {
+      const rows = JSON.parse(res.stdout) as Array<{
+        iid?: number;
+        title?: string;
+        state?: string;
+        draft?: boolean;
+        web_url?: string;
+        updated_at?: string;
+        author?: { username?: string; name?: string };
+        assignees?: Array<{ username?: string; name?: string }>;
+        labels?: string[];
+      }>;
+      for (const row of rows) {
+        if (typeof row.iid !== "number") continue;
+        const key = `${ep.kind}:${row.iid}`;
+        const existing = byKey.get(key);
+        if (existing) {
+          if (!existing.relations.includes(ep.relation)) existing.relations.push(ep.relation);
+          continue;
+        }
+        const sigil = ep.kind === "mr" ? "!" : "#";
+        const state = normalizeRefState(row.state, row.draft) || "open";
+        byKey.set(key, {
+          ref: {
+            raw: `${sigil}${row.iid}`,
+            platform: "gitlab",
+            host: repoContext.host,
+            repo: repoContext.repo,
+            kind: ep.kind,
+            number: row.iid,
+            title: row.title || "",
+            state,
+            url: row.web_url,
+            key: `gitlab:${repoContext.host}/${repoContext.repo}:${ep.kind}:${row.iid}`,
+          },
+          title: row.title || "(untitled)",
+          state,
+          author: row.author?.username || row.author?.name || "unknown",
+          assignees: (row.assignees || []).map((a) => a.username || a.name || "").filter(Boolean),
+          labels: row.labels || [],
+          updatedAt: row.updated_at,
+          relations: [ep.relation],
+        });
+      }
+    } catch {
+      // skip malformed chunk
+    }
+  }
+
+  if (!anySuccess) {
+    return { ok: false, error: lastErr || `Failed to list items for ${repoContext.repo}` };
+  }
+
+  const items = Array.from(byKey.values()).sort((a, b) =>
+    String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""))
+  );
+  return { ok: true, item: { viewer: "me", items } };
 }

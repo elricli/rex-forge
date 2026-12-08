@@ -14,14 +14,19 @@ Pick, select, or click any `#123`, `!45`, `owner/repo#123`, `group/sub/repo!45`,
 - **Smart Picker (`cmd+shift+i`)**:
   - Scans the current terminal pane for `#123`, `!45`, cross-repo references, and full URLs (including CJK fullwidth punctuation boundaries).
   - Deduplicates shorthand + URL, batch-verifies existence via GitHub GraphQL / GitLab API, and shows full titles with type, number, and state (`open` / `closed` / `merged` / `draft`).
-  - **Lua Hot-Path**: Cached picker opens run directly inside Rex's embedded Lua VM (< 5 ms, zero Node.js spawn), backed by stale-while-revalidate caching and background pre-warming in the watcher.
+  - Backed by stale-while-revalidate caching, background pre-warming in the watcher, and Node.js `NODE_COMPILE_CACHE` (~55 ms warm opens; also works with `bun` at ~15 ms).
   - Supports typing any `#123`, `!45`, `owner/repo#123`, or URL directly — validates existence before opening a pane and shows an inline Rex error if not found.
+- **My Issues & PRs/MRs Dashboard (`cmd+shift+m`)**:
+  - Opens an adaptive Master-Detail TUI for the current repository showing items created by, assigned to, or involving you.
+  - Wide floating view (`cols >= 100`) renders a left list + right live detail/diff preview; narrow panes switch cleanly between list and detail.
+  - Filter tabs (`1`–`5`: All / Assigned / Created / PR-MR / Issues), `/` fuzzy search, `a` toggle closed items, `j/k` or `ctrl+n/p` navigation.
 - **Auto-Preview Background Watcher**:
   - Auto-starts on Rex load (a single background process across all sessions).
   - Reacts to mouse selection (`terminal.selection_copied`), TUI OSC 52 clipboard copy (`terminal.clipboard_written`, e.g. `agy`, `claude`, `nvim`, `tmux`), and link clicks (`terminal.url_clicked`).
 - **Single Reusable Pane per Tab**:
   - Picking or selecting different references in the same tab hot-reloads the existing preview pane via `SIGUSR1` instead of spawning cluttered splits.
 - **Interactive Detail & Diff TUI**:
+  - Animated loading spinner with elapsed timer while fetching details or diffs.
   - Displays status badges, author, branches, diff stats, review decision, labels, GitHub Actions / CI checks, PR reviews, Markdown body, and comments (with 5-minute item caching for instant switching).
   - Keys: `j/k` scroll, `d` toggle Diff, `o` open in browser, `c` copy URL, `r` force refresh, `q` quit.
 - **Zero Runtime Dependencies**: Native TypeScript (Node.js 22.18+, typechecked with TypeScript 7.1 RC via `pnpm`) + thin Rex Lua glue.
@@ -71,6 +76,7 @@ _G.REX_FORGE_CONFIG = {
 
 dofile("/path/to/rex-forge/lua/rex-forge.lua")
 rex.bind("cmd+shift+i", "forge_pick")
+rex.bind("cmd+shift+m", "forge_mine")
 ```
 
 ### Rex Command Palette Actions
@@ -78,6 +84,7 @@ rex.bind("cmd+shift+i", "forge_pick")
 | Action | Description |
 | --- | --- |
 | `forge_pick` | Pick an Issue / PR / MR from the current pane (`cmd+shift+i`) |
+| `forge_mine` | Browse your created, assigned, and involved Issues & PRs/MRs (`cmd+shift+m`) |
 | `forge_input` | Type an Issue / PR / MR number or URL manually |
 | `forge_watcher_start` | Start or restart the background auto-preview watcher |
 | `forge_watcher_stop` | Stop the background watcher |
@@ -94,6 +101,9 @@ node bin/rex-forge.ts view 'https://github.com/cli/cli/issues/1'
 # Open or hot-reload a Rex preview pane
 node bin/rex-forge.ts open '#123' --mode split
 node bin/rex-forge.ts open '!45' --mode floating
+
+# Open the My Issues & PRs/MRs dashboard TUI for the current repo
+node bin/rex-forge.ts mine
 ```
 
 ## Development

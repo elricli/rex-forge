@@ -38,6 +38,7 @@ function main(): void {
     MARKER,
     `dofile(${JSON.stringify(LUA_ENTRY)})`,
     `rex.bind(${JSON.stringify(key)}, "forge_pick")`,
+    `rex.bind("cmd+shift+m", "forge_mine")`,
     "",
   ].join("\n");
 

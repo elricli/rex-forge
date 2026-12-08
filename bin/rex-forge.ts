@@ -175,6 +175,29 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === "mine") {
+    if (!repoContext) {
+      console.error("Not inside a GitHub or GitLab repository.");
+      process.exit(1);
+    }
+    if (flags["in-pane"]) {
+      const { openMineInRexPane } = await import("../src/rex.ts");
+      const mode = flagStr(flags, "mode") === "split" ? "split" : "floating";
+      const result = openMineInRexPane({
+        cwd,
+        repoLabel: repoContext.repo,
+        sessionId: flagStr(flags, "session"),
+        anchorBlockId: flagStr(flags, "block") || process.env.REX_BLOCK,
+        mode,
+      });
+      console.log(JSON.stringify({ ok: true, repo: repoContext.repo, ...result }));
+      return;
+    }
+    const { runMineTui } = await import("../src/mine.ts");
+    await runMineTui({ repoContext, cwd });
+    return;
+  }
+
   if (cmd === "view") {
     const { runViewer } = await import("../src/viewer.ts");
     const stateFile = flagStr(flags, "state-file");

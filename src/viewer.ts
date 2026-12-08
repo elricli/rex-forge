@@ -6,9 +6,11 @@ import type { ForgeItem, ForgeRef, PaneState } from "./types.ts";
 
 const RESET = "\x1b[0m";
 const BOLD = "\x1b[1m";
+const DIM = "\x1b[2m";
 const BG_BAR = "\x1b[48;5;236m\x1b[38;5;252m";
 const FG_RED = "\x1b[31m";
 const FG_CYAN = "\x1b[36m";
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 function openInBrowser(url: string): void {
   if (!url) return;
@@ -42,6 +44,11 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
   let scroll = 0;
   let statusMessage = "";
   let loading = true;
+  let loadingLabel = "";
+  let loadingStartedAt = 0;
+  let spinnerIdx = 0;
+  let spinnerTimer: ReturnType<typeof setInterval> | null = null;
+  let loadSeq = 0;
   let errorText: string | null = null;
 
   const isTty = Boolean(process.stdout.isTTY && process.stdin.isTTY);
@@ -78,8 +85,10 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     let buf = "\x1b[H\x1b[2J";
 
     if (loading) {
-      const sigil = currentRef.platform === "gitlab" && currentRef.kind === "mr" ? "!" : "#";
-      buf += `\n  ${FG_CYAN}Loading ${currentRef.repo || currentRef.host}${sigil}${currentRef.number}...${RESET}\n`;
+      const frame = SPINNER_FRAMES[spinnerIdx % SPINNER_FRAMES.length];
+      const elapsed = ((Date.now() - loadingStartedAt) / 1000).toFixed(1);
+      const label = loadingLabel || `${currentRef.repo || currentRef.host}${currentRef.platform === "gitlab" && currentRef.kind === "mr" ? "!" : "#"}${currentRef.number}`;
+      buf += `\n  ${FG_CYAN}${BOLD}${frame}${RESET} ${FG_CYAN}Loading ${label}...${RESET} ${DIM}(${elapsed}s)${RESET}\n`;
     } else if (errorText) {
       buf += `\n  ${FG_RED}${BOLD}Failed to load reference${RESET}\n\n`;
       for (const l of String(errorText).split("\n").slice(0, bodyHeight - 4)) {
@@ -104,15 +113,40 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     process.stdout.write(buf);
   };
 
-  const loadCurrent = async (forceRefresh = false): Promise<void> => {
+  const stopSpinner = (): void => {
+    if (spinnerTimer) {
+      clearInterval(spinnerTimer);
+      spinnerTimer = null;
+    }
+  };
+
+  const startSpinner = (label: string): void => {
+    stopSpinner();
     loading = true;
+    loadingLabel = label;
+    loadingStartedAt = Date.now();
+    spinnerIdx = 0;
+    draw();
+    if (isTty) {
+      spinnerTimer = setInterval(() => {
+        spinnerIdx = (spinnerIdx + 1) % SPINNER_FRAMES.length;
+        draw();
+      }, 80);
+    }
+  };
+
+  const loadCurrent = async (forceRefresh = false): Promise<void> => {
+    const seq = ++loadSeq;
+    const sigil = currentRef.platform === "gitlab" && currentRef.kind === "mr" ? "!" : "#";
     errorText = null;
     mode = "detail";
     scroll = 0;
     statusMessage = "";
-    draw();
+    startSpinner(`${currentRef.repo || currentRef.host}${sigil}${currentRef.number}`);
 
     const res = await fetchForgeItem(currentRef, { cwd: currentCwd, forceRefresh });
+    if (seq !== loadSeq) return;
+    stopSpinner();
     loading = false;
     if (!res.ok) {
       currentItem = null;
@@ -136,10 +170,13 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
       draw();
       return;
     }
-    loading = true;
+    const seq = ++loadSeq;
+    const sigil = currentItem.platform === "gitlab" && currentItem.kind === "mr" ? "!" : "#";
     statusMessage = "Loading diff...";
-    draw();
+    startSpinner(`diff for ${currentItem.repo}${sigil}${currentItem.number}`);
     const res = await fetchForgeDiff(currentItem, { cwd: currentCwd });
+    if (seq !== loadSeq) return;
+    stopSpinner();
     loading = false;
     statusMessage = "";
     if (!res.ok) {
@@ -169,6 +206,7 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
   process.stdin.setEncoding("utf8");
 
   const cleanup = (): void => {
+    stopSpinner();
     process.stdout.write("\x1b[?25h\x1b[?1049l");
     try {
       process.stdin.setRawMode(false);

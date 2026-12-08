@@ -87,6 +87,19 @@ export interface PaneState {
   pid: number | null;
 }
 
+export type ForgeRelation = "assigned" | "created" | "review" | "involved";
+
+export interface MyForgeItem {
+  ref: ForgeRef;
+  title: string;
+  state: string;
+  author: string;
+  assignees: string[];
+  labels: string[];
+  updatedAt?: string;
+  relations: ForgeRelation[];
+}
+
 export interface OpenPaneOptions {
   ref: ForgeRef;
   cwd: string;

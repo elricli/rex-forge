@@ -198,3 +198,66 @@ export function openInRexPane({
 
   return { reused: false, blockId, stateFile };
 }
+
+/**
+ * Open a floating (or split) Rex pane showing the user's Issues & PRs/MRs in the current repo.
+ */
+export function openMineInRexPane({
+  cwd,
+  repoLabel,
+  sessionId,
+  anchorBlockId,
+  mode = "floating",
+}: {
+  cwd: string;
+  repoLabel: string;
+  sessionId?: string;
+  anchorBlockId?: string;
+  mode?: "floating" | "split";
+}): { blockId: string | null } {
+  const targetSession = sessionId || process.env.REX_BLOCK || null;
+  const resolvedWindow = getBlockWindowId(targetSession, anchorBlockId);
+  const label = `Mine · ${repoLabel.split("/").pop() || repoLabel}`;
+
+  const blockSpec = {
+    block: {
+      flavor: "com.superlogical.terminal.shell",
+      label,
+      options: {
+        shell: "none",
+        command: [process.execPath, CLI_BIN, "mine", "--cwd", cwd],
+        cwd,
+        exit: {
+          on_completion: true,
+          quick_exit_threshold_ms: 400,
+        },
+      },
+    },
+  };
+
+  const apiBase = targetSession ? ["api", "call", "-s", targetSession] : ["api", "call"];
+  let res: { block_ids?: string[] } | null;
+
+  if (mode === "split") {
+    const payload: Record<string, unknown> = {
+      direction: "horizontal",
+      side: "after",
+      ratio: 0.45,
+      layout: blockSpec,
+      focus: true,
+    };
+    if (anchorBlockId) payload.anchor_id = anchorBlockId;
+    else if (resolvedWindow) payload.window_id = resolvedWindow;
+    res = runRexJson<{ block_ids?: string[] }>([...apiBase, "session.new_split", JSON.stringify(payload)]);
+  } else {
+    const payload: Record<string, unknown> = {
+      bounds: [0.06, 0.06, 0.88, 0.88],
+      layout: blockSpec,
+      focus: true,
+    };
+    if (resolvedWindow) payload.window_id = resolvedWindow;
+    res = runRexJson<{ block_ids?: string[] }>([...apiBase, "session.new_layer", JSON.stringify(payload)]);
+  }
+
+  return { blockId: res?.block_ids?.[0] || null };
+}
