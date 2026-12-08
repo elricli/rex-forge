@@ -1,0 +1,17 @@
+{
+  "name": "rex-forge",
+  "version": "0.1.0",
+  "description": "Click or pick GitHub/GitLab issue & PR/MR references in Rex terminal to open a reusable detail pane",
+  "type": "module",
+  "bin": {
+    "rex-forge": "./bin/rex-forge.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "install:rex": "node install.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

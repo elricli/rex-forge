@@ -1,0 +1,256 @@
+import fs from "node:fs";
+import { spawn } from "node:child_process";
+import { fetchForgeItem, fetchForgeDiff } from "./forge.js";
+import { renderItemLines, renderDiffLines } from "./render.js";
+
+const RESET = "\x1b[0m";
+const BOLD = "\x1b[1m";
+const DIM = "\x1b[2m";
+const BG_BAR = "\x1b[48;5;236m\x1b[38;5;252m";
+const FG_RED = "\x1b[31m";
+const FG_CYAN = "\x1b[36m";
+
+function openInBrowser(url) {
+  if (!url) return;
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+  child.unref();
+}
+
+function copyToClipboard(text) {
+  if (!text) return;
+  const cmd = process.platform === "darwin" ? "pbcopy" : "xclip";
+  const args = process.platform === "darwin" ? [] : ["-selection", "clipboard"];
+  const child = spawn(cmd, args, { stdio: ["pipe", "ignore", "ignore"] });
+  child.stdin.write(text);
+  child.stdin.end();
+}
+
+export async function runViewer({ ref, cwd, stateFile }) {
+  let currentRef = ref;
+  let currentCwd = cwd || process.cwd();
+  let currentItem = null;
+  let mode = "detail"; // "detail" | "diff"
+  let lines = [];
+  let scroll = 0;
+  let statusMessage = "";
+  let loading = true;
+  let errorText = null;
+
+  const isTty = process.stdout.isTTY && process.stdin.isTTY;
+
+  const updateStatePid = () => {
+    if (!stateFile) return;
+    try {
+      let existing = {};
+      if (fs.existsSync(stateFile)) {
+        existing = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      }
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify({ ...existing, pid: process.pid, ref: currentRef, cwd: currentCwd }, null, 2)
+      );
+    } catch {
+      // Ignore state file errors
+    }
+  };
+
+  const getSize = () => ({
+    cols: process.stdout.columns || 80,
+    rows: process.stdout.rows || 24,
+  });
+
+  const draw = () => {
+    if (!isTty) return;
+    const { cols, rows } = getSize();
+    const bodyHeight = Math.max(1, rows - 2);
+    const maxScroll = Math.max(0, lines.length - bodyHeight);
+    if (scroll > maxScroll) scroll = maxScroll;
+    if (scroll < 0) scroll = 0;
+
+    let buf = "\x1b[H\x1b[2J";
+
+    if (loading) {
+      const sigil = currentRef.platform === "gitlab" && currentRef.kind === "mr" ? "!" : "#";
+      buf += `\n  ${FG_CYAN}Loading ${currentRef.repo || currentRef.host}${sigil}${currentRef.number}...${RESET}\n`;
+    } else if (errorText) {
+      buf += `\n  ${FG_RED}${BOLD}Failed to load reference${RESET}\n\n`;
+      for (const l of String(errorText).split("\n").slice(0, bodyHeight - 4)) {
+        buf += `  ${l}\n`;
+      }
+    } else {
+      const visible = lines.slice(scroll, scroll + bodyHeight);
+      for (let i = 0; i < bodyHeight; i++) {
+        buf += (visible[i] ?? "") + "\x1b[K\n";
+      }
+    }
+
+    // Bottom status / help bar
+    const pos = lines.length > 0 ? `${Math.min(scroll + bodyHeight, lines.length)}/${lines.length}` : "";
+    const diffHint = currentItem && (currentItem.kind === "pr" || currentItem.kind === "mr")
+      ? (mode === "diff" ? " [d] Detail" : " [d] Diff")
+      : "";
+    const barText = statusMessage
+      ? ` ${statusMessage}`
+      : ` [j/k] Scroll  [o] Browser  [c] Copy URL${diffHint}  [r] Refresh  [q] Quit   ${pos}`;
+    const padded = barText.slice(0, cols).padEnd(cols, " ");
+    buf += `\x1b[${rows};1H${BG_BAR}${padded}${RESET}`;
+    process.stdout.write(buf);
+  };
+
+  const loadCurrent = async () => {
+    loading = true;
+    errorText = null;
+    mode = "detail";
+    scroll = 0;
+    statusMessage = "";
+    draw();
+
+    const res = await fetchForgeItem(currentRef, { cwd: currentCwd });
+    loading = false;
+    if (!res.ok) {
+      currentItem = null;
+      errorText = res.error;
+      lines = [];
+      draw();
+      return;
+    }
+
+    currentItem = res.item;
+    lines = renderItemLines(currentItem, getSize().cols);
+    draw();
+  };
+
+  const toggleDiff = async () => {
+    if (!currentItem || (currentItem.kind !== "pr" && currentItem.kind !== "mr")) return;
+    if (mode === "diff") {
+      mode = "detail";
+      scroll = 0;
+      lines = renderItemLines(currentItem, getSize().cols);
+      draw();
+      return;
+    }
+    loading = true;
+    statusMessage = "Loading diff...";
+    draw();
+    const res = await fetchForgeDiff(currentItem, { cwd: currentCwd });
+    loading = false;
+    statusMessage = "";
+    if (!res.ok) {
+      statusMessage = `Diff failed: ${res.error.split("\n")[0]}`;
+      draw();
+      return;
+    }
+    mode = "diff";
+    scroll = 0;
+    lines = renderDiffLines(res.diff, getSize().cols);
+    draw();
+  };
+
+  // Non-TTY fallback: print rendered output and exit
+  if (!isTty) {
+    const res = await fetchForgeItem(currentRef, { cwd: currentCwd });
+    if (!res.ok) {
+      console.error(res.error);
+      process.exit(1);
+    }
+    console.log(renderItemLines(res.item, 80).join("\n"));
+    return;
+  }
+
+  // Enter alternate screen & raw mode
+  process.stdout.write("\x1b[?1049h\x1b[?25l");
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdin.setEncoding("utf8");
+
+  const cleanup = () => {
+    process.stdout.write("\x1b[?25h\x1b[?1049l");
+    try {
+      process.stdin.setRawMode(false);
+    } catch {
+      // ignore
+    }
+  };
+
+  const exitViewer = (code = 0) => {
+    cleanup();
+    process.exit(code);
+  };
+
+  process.on("SIGINT", () => exitViewer(0));
+  process.on("SIGTERM", () => exitViewer(0));
+
+  process.stdout.on("resize", () => {
+    if (!currentItem) return;
+    if (mode === "detail") {
+      lines = renderItemLines(currentItem, getSize().cols);
+    }
+    draw();
+  });
+
+  // Hot-reload target when Rex reuses this pane
+  process.on("SIGUSR1", () => {
+    if (!stateFile || !fs.existsSync(stateFile)) return;
+    try {
+      const next = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      if (next.ref) {
+        currentRef = next.ref;
+        if (next.cwd) currentCwd = next.cwd;
+        loadCurrent();
+      }
+    } catch {
+      // ignore malformed state
+    }
+  });
+
+  process.stdin.on("data", (key) => {
+    const { rows } = getSize();
+    const page = Math.max(1, rows - 4);
+    statusMessage = "";
+
+    if (key === "q" || key === "\u0003" || key === "\u001b") {
+      exitViewer(0);
+      return;
+    }
+    if (key === "j" || key === "\x1b[B") {
+      scroll += 1;
+      draw();
+    } else if (key === "k" || key === "\x1b[A") {
+      scroll -= 1;
+      draw();
+    } else if (key === " " || key === "\u0006" || key === "\x1b[6~") {
+      scroll += page;
+      draw();
+    } else if (key === "b" || key === "\u0015" || key === "\x1b[5~") {
+      scroll -= page;
+      draw();
+    } else if (key === "g") {
+      scroll = 0;
+      draw();
+    } else if (key === "G") {
+      scroll = lines.length;
+      draw();
+    } else if (key === "r") {
+      loadCurrent();
+    } else if (key === "d") {
+      toggleDiff();
+    } else if (key === "o") {
+      if (currentItem?.url) {
+        openInBrowser(currentItem.url);
+        statusMessage = `Opened ${currentItem.url}`;
+        draw();
+      }
+    } else if (key === "c") {
+      if (currentItem?.url) {
+        copyToClipboard(currentItem.url);
+        statusMessage = `Copied ${currentItem.url}`;
+        draw();
+      }
+    }
+  });
+
+  updateStatePid();
+  await loadCurrent();
+}
