@@ -1,0 +1,108 @@
+# rex-forge
+
+[English](./README.md) | **简体中文**
+
+**面向 [Rex](https://www.superlogical.com/rex/docs) 终端的 GitHub & GitLab Issue / PR / MR 预览插件。**
+
+在 Rex 终端中一键拾取、鼠标选中或点击任意 `#123`、`!45`、`owner/repo#123`、`group/sub/repo!45` 或完整的 GitHub / GitLab 链接，直接在**同 Tab 复用的右侧分屏（或浮窗）Pane** 中查看详情、评论与 Diff——直接复用本地已登录的 `gh` 与 `glab`，零额外 Token 配置。
+
+---
+
+## 特性
+
+- **双平台支持，零 Token 配置**：直接复用本地已登录的 `gh`（GitHub / GitHub Enterprise）与 `glab`（GitLab / 自建 GitLab，支持多级 subgroup）。
+- **智能快捷键 Picker（默认 `cmd+shift+i`）**：
+  - 自动扫描当前终端屏幕中的 `#123`、`!45`、跨仓引用与完整 URL。
+  - 自动合并同一编号的简写与完整链接，并行校验远端存在性（过滤无效占位编号）并拉取真实标题（带本地缓存，超长自动截断 `...`），以紧凑格式展示。
+  - 支持直接手动输入任意编号或链接；打开前先校验存在性，不存在时直接提示错误、不会展开多余的空 Pane。
+- **默认自启后台 Watcher**：
+  - Rex 加载 `init.lua` 时自动拉起唯一一个跨 Session 后台监听进程。
+  - 同时响应鼠标选中（`terminal.selection_copied`）、TUI 应用的 OSC 52 复制（`terminal.clipboard_written`，兼容 `agy`、`claude`、`nvim`、`tmux` 等）以及链接点击（`terminal.url_clicked`）。
+- **同 Tab 单例复用 + 热更新**：
+  - 在同一 Tab 多次切换查看不同编号时，通过 `SIGUSR1` 原地刷新已有预览 Pane，不会越开越乱。
+- **交互式详情与 Diff 视图**：
+  - 展示状态徽章、作者、分支、Diff 统计、Review 状态、Labels、CI Checks、Markdown 正文与评论。
+  - 快捷键：`j/k` 滚动、`d` 切换 Diff、`o` 浏览器打开、`c` 复制链接、`r` 刷新、`q` 退出。
+- **零运行时依赖**：原生 TypeScript（Node.js 22.18+ 直接运行，开发期通过 `pnpm` + TypeScript 7.1 RC 类型检查）+ 极薄 Rex Lua 胶水层。
+
+---
+
+## 环境要求
+
+- [Rex](https://www.superlogical.com/rex/docs) 终端与 `rex` CLI
+- Node.js `>= 22.18.0`（支持原生执行 TypeScript）
+- 已完成登录认证的 [`gh`](https://cli.github.com/)（GitHub）和/或 [`glab`](https://gitlab.com/gitlab-org/cli)（GitLab）
+- `pnpm`（用于开发和类型检查）
+
+---
+
+## 安装
+
+```sh
+git clone https://github.com/elricli/rex-forge.git
+cd rex-forge
+
+# 安装到 ~/.config/rex/init.lua（默认快捷键：cmd+shift+i）
+node install.ts
+
+# 或指定自定义快捷键：
+node install.ts ctrl+alt+i
+```
+
+安装脚本会自动备份 `~/.config/rex/init.lua`，写入 `dofile(...)` 与 `rex.bind(...)`，并执行 `rex config check && rex config reload`（校验失败时自动回滚）。
+
+---
+
+## 自定义配置
+
+在 `~/.config/rex/init.lua` 中，可在 `dofile(...)` **之前**设置 `_G.REX_FORGE_CONFIG`：
+
+```lua
+_G.REX_FORGE_CONFIG = {
+  mode = "split",             -- "split"（默认右侧分屏）或 "floating"（浮窗）
+  direction = "right",        -- "right" | "left" | "above" | "below"
+  ratio = 0.42,               -- 分屏占比（0.2..0.8）
+  focus = true,               -- 打开时是否聚焦到预览 Pane
+  auto_start_watcher = true,  -- Rex 加载 init.lua 时默认自动启动 watcher
+  watch_selection = true,     -- 是否响应鼠标选中与 OSC 52 剪贴板复制
+  watch_url = true,           -- 是否响应终端内点击链接
+}
+
+dofile("/path/to/rex-forge/lua/rex-forge.lua")
+rex.bind("cmd+shift+i", "forge_pick")
+```
+
+### Rex 命令面板操作
+
+| Action | 说明 |
+| --- | --- |
+| `forge_pick` | 从当前终端 Pane 拾取 Issue / PR / MR（`cmd+shift+i`） |
+| `forge_input` | 手动输入 Issue / PR / MR 编号或 URL |
+| `forge_watcher_start` | 启动或重启后台自动预览 watcher |
+| `forge_watcher_stop` | 停止后台 watcher |
+
+---
+
+## 命令行直接使用
+
+```sh
+# 直接在当前终端预览
+node bin/rex-forge.ts view '#123'
+node bin/rex-forge.ts view 'https://github.com/cli/cli/issues/1'
+
+# 从 Rex 内部打开或热刷新预览 Pane
+node bin/rex-forge.ts open '#123' --mode split
+node bin/rex-forge.ts open '!45' --mode floating
+```
+
+## 开发
+
+```sh
+pnpm install
+pnpm typecheck
+pnpm test
+```
+
+## 开源协议
+
+MIT
