@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractReferences, parseForgeUrl, parseSingleTarget } from "../src/parser.js";
+import { extractReferences, parseForgeUrl, parseSingleTarget } from "../src/parser.ts";
 
 test("parseForgeUrl parses GitHub issue and PR URLs", () => {
   const pr = parseForgeUrl("https://github.com/cli/cli/pull/1234/files");
+  assert.ok(pr);
   assert.equal(pr.platform, "github");
   assert.equal(pr.host, "github.com");
   assert.equal(pr.repo, "cli/cli");
@@ -11,6 +12,7 @@ test("parseForgeUrl parses GitHub issue and PR URLs", () => {
   assert.equal(pr.number, 1234);
 
   const issue = parseForgeUrl("https://ghe.corp.com/org/app/issues/77)");
+  assert.ok(issue);
   assert.equal(issue.platform, "github");
   assert.equal(issue.host, "ghe.corp.com");
   assert.equal(issue.repo, "org/app");
@@ -20,6 +22,7 @@ test("parseForgeUrl parses GitHub issue and PR URLs", () => {
 
 test("parseForgeUrl parses GitLab nested subgroup issue and MR URLs", () => {
   const mr = parseForgeUrl("https://gitlab.example.com/team/sub/service/-/merge_requests/89/diffs");
+  assert.ok(mr);
   assert.equal(mr.platform, "gitlab");
   assert.equal(mr.host, "gitlab.example.com");
   assert.equal(mr.repo, "team/sub/service");
@@ -27,6 +30,7 @@ test("parseForgeUrl parses GitLab nested subgroup issue and MR URLs", () => {
   assert.equal(mr.number, 89);
 
   const issue = parseForgeUrl("https://gitlab.com/group/proj/-/issues/12");
+  assert.ok(issue);
   assert.equal(issue.platform, "gitlab");
   assert.equal(issue.repo, "group/proj");
   assert.equal(issue.kind, "issue");
@@ -76,6 +80,7 @@ test("parseSingleTarget handles bare number and shorthand", () => {
     host: "github.com",
     repo: "owner/repo",
   });
+  assert.ok(ref);
   assert.equal(ref.number, 456);
   assert.equal(ref.repo, "owner/repo");
 
@@ -84,6 +89,29 @@ test("parseSingleTarget handles bare number and shorthand", () => {
     host: "gitlab.com",
     repo: "g/p",
   });
+  assert.ok(mr);
   assert.equal(mr.kind, "mr");
   assert.equal(mr.number, 19);
+});
+
+test("extractReferences merges GitHub shorthand and full URL for the same number", () => {
+  const sample = [
+    "PR: https://github.com/seekspace-ai/auto-leads/pull/2600",
+    "Issue: https://github.com/seekspace-ai/auto-leads/issues/2601",
+    "已基于最新 main 为 #2600 提交修复",
+  ].join("\n");
+
+  const refs = extractReferences(sample, {
+    platform: "github",
+    host: "github.com",
+    repo: "seekspace-ai/auto-leads",
+  });
+
+  assert.equal(refs.length, 2);
+  assert.equal(refs[0].number, 2600);
+  assert.equal(refs[0].kind, "pr");
+  assert.equal(refs[0].url, "https://github.com/seekspace-ai/auto-leads/pull/2600");
+  assert.equal(refs[0].line, 3);
+  assert.equal(refs[1].number, 2601);
+  assert.equal(refs[1].kind, "issue");
 });

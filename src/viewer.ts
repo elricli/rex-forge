@@ -1,16 +1,16 @@
 import fs from "node:fs";
 import { spawn } from "node:child_process";
-import { fetchForgeItem, fetchForgeDiff } from "./forge.js";
-import { renderItemLines, renderDiffLines } from "./render.js";
+import { fetchForgeItem, fetchForgeDiff } from "./forge.ts";
+import { renderItemLines, renderDiffLines } from "./render.ts";
+import type { ForgeItem, ForgeRef, PaneState } from "./types.ts";
 
 const RESET = "\x1b[0m";
 const BOLD = "\x1b[1m";
-const DIM = "\x1b[2m";
 const BG_BAR = "\x1b[48;5;236m\x1b[38;5;252m";
 const FG_RED = "\x1b[31m";
 const FG_CYAN = "\x1b[36m";
 
-function openInBrowser(url) {
+function openInBrowser(url: string): void {
   if (!url) return;
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
@@ -18,7 +18,7 @@ function openInBrowser(url) {
   child.unref();
 }
 
-function copyToClipboard(text) {
+function copyToClipboard(text: string): void {
   if (!text) return;
   const cmd = process.platform === "darwin" ? "pbcopy" : "xclip";
   const args = process.platform === "darwin" ? [] : ["-selection", "clipboard"];
@@ -27,25 +27,31 @@ function copyToClipboard(text) {
   child.stdin.end();
 }
 
-export async function runViewer({ ref, cwd, stateFile }) {
-  let currentRef = ref;
+export interface ViewerOptions {
+  ref: ForgeRef;
+  cwd?: string;
+  stateFile?: string;
+}
+
+export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise<void> {
+  let currentRef: ForgeRef = ref;
   let currentCwd = cwd || process.cwd();
-  let currentItem = null;
-  let mode = "detail"; // "detail" | "diff"
-  let lines = [];
+  let currentItem: ForgeItem | null = null;
+  let mode: "detail" | "diff" = "detail";
+  let lines: string[] = [];
   let scroll = 0;
   let statusMessage = "";
   let loading = true;
-  let errorText = null;
+  let errorText: string | null = null;
 
-  const isTty = process.stdout.isTTY && process.stdin.isTTY;
+  const isTty = Boolean(process.stdout.isTTY && process.stdin.isTTY);
 
-  const updateStatePid = () => {
+  const updateStatePid = (): void => {
     if (!stateFile) return;
     try {
-      let existing = {};
+      let existing: Partial<PaneState> = {};
       if (fs.existsSync(stateFile)) {
-        existing = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+        existing = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<PaneState>;
       }
       fs.writeFileSync(
         stateFile,
@@ -61,7 +67,7 @@ export async function runViewer({ ref, cwd, stateFile }) {
     rows: process.stdout.rows || 24,
   });
 
-  const draw = () => {
+  const draw = (): void => {
     if (!isTty) return;
     const { cols, rows } = getSize();
     const bodyHeight = Math.max(1, rows - 2);
@@ -86,7 +92,6 @@ export async function runViewer({ ref, cwd, stateFile }) {
       }
     }
 
-    // Bottom status / help bar
     const pos = lines.length > 0 ? `${Math.min(scroll + bodyHeight, lines.length)}/${lines.length}` : "";
     const diffHint = currentItem && (currentItem.kind === "pr" || currentItem.kind === "mr")
       ? (mode === "diff" ? " [d] Detail" : " [d] Diff")
@@ -99,7 +104,7 @@ export async function runViewer({ ref, cwd, stateFile }) {
     process.stdout.write(buf);
   };
 
-  const loadCurrent = async () => {
+  const loadCurrent = async (): Promise<void> => {
     loading = true;
     errorText = null;
     mode = "detail";
@@ -122,7 +127,7 @@ export async function runViewer({ ref, cwd, stateFile }) {
     draw();
   };
 
-  const toggleDiff = async () => {
+  const toggleDiff = async (): Promise<void> => {
     if (!currentItem || (currentItem.kind !== "pr" && currentItem.kind !== "mr")) return;
     if (mode === "diff") {
       mode = "detail";
@@ -148,7 +153,6 @@ export async function runViewer({ ref, cwd, stateFile }) {
     draw();
   };
 
-  // Non-TTY fallback: print rendered output and exit
   if (!isTty) {
     const res = await fetchForgeItem(currentRef, { cwd: currentCwd });
     if (!res.ok) {
@@ -159,13 +163,12 @@ export async function runViewer({ ref, cwd, stateFile }) {
     return;
   }
 
-  // Enter alternate screen & raw mode
   process.stdout.write("\x1b[?1049h\x1b[?25l");
   process.stdin.setRawMode(true);
   process.stdin.resume();
   process.stdin.setEncoding("utf8");
 
-  const cleanup = () => {
+  const cleanup = (): void => {
     process.stdout.write("\x1b[?25h\x1b[?1049l");
     try {
       process.stdin.setRawMode(false);
@@ -174,7 +177,7 @@ export async function runViewer({ ref, cwd, stateFile }) {
     }
   };
 
-  const exitViewer = (code = 0) => {
+  const exitViewer = (code = 0): void => {
     cleanup();
     process.exit(code);
   };
@@ -190,22 +193,21 @@ export async function runViewer({ ref, cwd, stateFile }) {
     draw();
   });
 
-  // Hot-reload target when Rex reuses this pane
   process.on("SIGUSR1", () => {
     if (!stateFile || !fs.existsSync(stateFile)) return;
     try {
-      const next = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      const next = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<PaneState>;
       if (next.ref) {
         currentRef = next.ref;
         if (next.cwd) currentCwd = next.cwd;
-        loadCurrent();
+        void loadCurrent();
       }
     } catch {
       // ignore malformed state
     }
   });
 
-  process.stdin.on("data", (key) => {
+  process.stdin.on("data", (key: string) => {
     const { rows } = getSize();
     const page = Math.max(1, rows - 4);
     statusMessage = "";
@@ -233,9 +235,9 @@ export async function runViewer({ ref, cwd, stateFile }) {
       scroll = lines.length;
       draw();
     } else if (key === "r") {
-      loadCurrent();
+      void loadCurrent();
     } else if (key === "d") {
-      toggleDiff();
+      void toggleDiff();
     } else if (key === "o") {
       if (currentItem?.url) {
         openInBrowser(currentItem.url);

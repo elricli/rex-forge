@@ -16,7 +16,7 @@ end
 local LUA_DIR = script_dir()
 local REPO_ROOT = LUA_DIR:match("^(.*)/[^/]+$") or "."
 local NODE_BIN = os.getenv("REX_FORGE_NODE") or "node"
-local CLI_BIN = os.getenv("REX_FORGE_CLI") or (REPO_ROOT .. "/bin/rex-forge.js")
+local CLI_BIN = os.getenv("REX_FORGE_CLI") or (REPO_ROOT .. "/bin/rex-forge.ts")
 local MODE = os.getenv("REX_FORGE_MODE") or "split"
 local DIRECTION = os.getenv("REX_FORGE_DIRECTION") or "right"
 local RATIO = os.getenv("REX_FORGE_RATIO") or "0.42"
@@ -24,12 +24,14 @@ local FOCUS = os.getenv("REX_FORGE_FOCUS") ~= "0"
 local WATCH_URL = os.getenv("REX_FORGE_WATCH_URL") ~= "0"
 local WATCH_SELECTION = os.getenv("REX_FORGE_WATCH_SELECTION") ~= "0"
 
-local function get_block_pwd(block_id)
+local TERMINAL_CREATOR = "com.superlogical.terminal"
+
+local function get_block_pwd(block_id, session_id)
   if not block_id then return "" end
-  local ok, blk = pcall(rex.block, block_id)
-  if not ok or not blk then return "" end
-  local ok2, res = pcall(function() return blk:pwd{} end)
-  if not ok2 then return "" end
+  local params = { block_id = block_id }
+  if session_id then params.session_id = session_id end
+  local ok, res = pcall(rex.block.call, TERMINAL_CREATOR, "pwd", params)
+  if not ok or not res then return "" end
   if type(res) == "table" and res.pwd then
     return res.pwd
   elseif type(res) == "string" then
@@ -38,21 +40,35 @@ local function get_block_pwd(block_id)
   return ""
 end
 
-local function is_concise_reference(text)
-  if type(text) ~= "string" then return false end
+local function extract_concise_reference(text)
+  if type(text) ~= "string" then return nil end
   local trimmed = text:match("^%s*(.-)%s*$")
   if not trimmed or trimmed == "" or #trimmed > 180 or trimmed:find("\n", 1, true) then
-    return false
+    return nil
   end
+  -- Strip common surrounding wrappers such as (#123), [#123], `#123`, "#123"
+  local cleaned = trimmed:match("^[%(%[%`'\"]*(.-)[%)%]%`'\",.;:]*$") or trimmed
+  if cleaned == "" then return nil end
   -- Must look like a pure #123, !45, owner/repo#123, or http(s) URL
-  if trimmed:match("^[#!][0-9]+$") then return true end
-  if trimmed:match("^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+[#!][0-9]+$") then return true end
-  if trimmed:match("^https?://") then return true end
-  return false
+  if cleaned:match("^[#!][0-9]+$") then return cleaned end
+  if cleaned:match("^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+[#!][0-9]+$") then return cleaned end
+  if cleaned:match("^https?://") then return cleaned end
+  return nil
 end
 
-local function try_open(ctx, candidate)
-  local pwd = get_block_pwd(ctx.block_id)
+local last_open_key = nil
+local last_open_at = 0
+
+local function try_open(ctx, candidate, source)
+  local now = os.time()
+  local key = (ctx.block_id or "") .. "|" .. candidate
+  if key == last_open_key and (now - last_open_at) <= 1 then
+    return
+  end
+  last_open_key = key
+  last_open_at = now
+
+  local pwd = get_block_pwd(ctx.block_id, ctx.session_id)
   local parse_argv = { NODE_BIN, CLI_BIN, "parse", candidate }
   if pwd ~= "" then
     table.insert(parse_argv, "--cwd")
@@ -92,14 +108,25 @@ local function try_open(ctx, candidate)
     table.insert(open_argv, "--no-focus")
   end
 
-  rex.exec(open_argv, { timeout = 15 })
+  local res = rex.exec(open_argv, { timeout = 15 })
+  if res and res.code ~= 0 then
+    rex.log(string.format("[rex-forge] open failed (%s %s): %s", source or "event", candidate, res.stderr or ""))
+  end
 end
 
 if WATCH_SELECTION then
   rex.on("terminal.selection_copied", function(ctx, ev)
-    if ev and ev.text and is_concise_reference(ev.text) then
-      local trimmed = ev.text:match("^%s*(.-)%s*$")
-      try_open(ctx, trimmed)
+    local ref = ev and extract_concise_reference(ev.text)
+    if ref then
+      try_open(ctx, ref, "selection")
+    end
+  end)
+
+  -- TUI apps (agy, claude, nvim, tmux, etc.) copy selections via OSC 52
+  rex.on("terminal.clipboard_written", function(ctx, ev)
+    local ref = ev and extract_concise_reference(ev.text)
+    if ref then
+      try_open(ctx, ref, "clipboard")
     end
   end)
 end
@@ -107,7 +134,7 @@ end
 if WATCH_URL then
   rex.on("terminal.url_clicked", function(ctx, ev)
     if ev and ev.url and ev.url:match("^https?://") then
-      try_open(ctx, ev.url)
+      try_open(ctx, ev.url, "url")
     end
   end)
 end

@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LUA_ENTRY = path.join(__dirname, "lua", "rex-forge.lua");
 const MARKER = "-- rex-forge: GitHub/GitLab issue & PR/MR preview pane";
 
-function resolveInitLua() {
+function resolveInitLua(): string {
   if (process.env.REX_CONFIG) return process.env.REX_CONFIG;
   if (process.env.XDG_CONFIG_HOME) {
     return path.join(process.env.XDG_CONFIG_HOME, "rex", "init.lua");
@@ -17,7 +17,7 @@ function resolveInitLua() {
   return path.join(os.homedir(), ".config", "rex", "init.lua");
 }
 
-function main() {
+function main(): void {
   const key = process.argv[2] || "cmd+shift+i";
   const initPath = resolveInitLua();
   fs.mkdirSync(path.dirname(initPath), { recursive: true });
@@ -48,9 +48,8 @@ function main() {
     execFileSync("rex", ["config", "check"], { stdio: "inherit" });
     execFileSync("rex", ["config", "reload"], { stdio: "inherit" });
     console.log(`\nInstalled rex-forge into ${initPath} (key: ${key}).`);
-    console.log(`Optional watcher: run "Start Forge Auto-Preview Watcher" from Rex Command Palette.`);
-  } catch (err) {
-    // Rollback on config check failure
+    console.log("Background watcher auto-starts on Rex load (set auto_start_watcher = false to disable).");
+  } catch {
     fs.writeFileSync(initPath, prev, "utf8");
     console.error(`\nrex config check failed; rolled back ${initPath}.`);
     process.exit(1);

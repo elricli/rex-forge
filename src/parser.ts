@@ -1,38 +1,22 @@
+import type { ForgeRef, Platform, RefKind, RepoContext } from "./types.ts";
+
 /**
  * Parse GitHub and GitLab issue / PR / MR references from terminal text or URLs.
- *
- * Supported formats:
- * - GitHub URLs:
- *     https://github.com/owner/repo/issues/123
- *     https://github.com/owner/repo/pull/123
- *     https://ghe.example.com/owner/repo/pull/123/files#diff-...
- * - GitLab URLs (supports nested subgroups):
- *     https://gitlab.com/group/sub/repo/-/issues/123
- *     https://gitlab.com/group/sub/repo/-/merge_requests/45
- *     https://gitlab.internal.com/group/repo/issues/123
- * - Cross-repo shorthand:
- *     owner/repo#123
- *     group/subgroup/repo#123
- *     group/subgroup/repo!45
- * - Local repo shorthand:
- *     #123 (GitHub issue/PR or GitLab issue)
- *     !45  (GitLab MR)
- *     GH-123 / PR-123 / MR-45
  */
 
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 
-export function stripAnsi(text) {
+export function stripAnsi(text: string | null | undefined): string {
   return String(text || "").replace(ANSI_RE, "");
 }
 
 /**
  * Normalize a single URL into a structured reference, or null if not an issue/PR/MR URL.
  */
-export function parseForgeUrl(rawUrl) {
+export function parseForgeUrl(rawUrl: string | null | undefined): ForgeRef | null {
   if (!rawUrl || typeof rawUrl !== "string") return null;
-  let cleaned = rawUrl.trim().replace(/[),.;:'"`\]>]+$/, "");
-  let url;
+  const cleaned = rawUrl.trim().replace(/[),.;:'"`\]>]+$/, "");
+  let url: URL;
   try {
     url = new URL(cleaned);
   } catch {
@@ -48,7 +32,7 @@ export function parseForgeUrl(rawUrl) {
   if (glMatch) {
     const [, repo, section, numStr] = glMatch;
     const number = Number(numStr);
-    const kind = section === "merge_requests" ? "mr" : "issue";
+    const kind: RefKind = section === "merge_requests" ? "mr" : "issue";
     return {
       raw: cleaned,
       platform: "gitlab",
@@ -66,7 +50,7 @@ export function parseForgeUrl(rawUrl) {
   if (ghMatch) {
     const [, repo, section, numStr] = ghMatch;
     const number = Number(numStr);
-    const kind = section === "pull" ? "pr" : "issue";
+    const kind: RefKind = section === "pull" ? "pr" : "issue";
     return {
       raw: cleaned,
       platform: "github",
@@ -79,7 +63,7 @@ export function parseForgeUrl(rawUrl) {
     };
   }
 
-  // Older GitLab URL without /-/: /<group...>/<project>/(merge_requests)/<num>
+  // Older GitLab URL without /-/: /<group...>/<project>/merge_requests/<num>
   const glLegacyMr = pathname.match(/^\/(.+?)\/merge_requests\/(\d+)(?:\/.*)?$/);
   if (glLegacyMr) {
     const [, repo, numStr] = glLegacyMr;
@@ -99,11 +83,9 @@ export function parseForgeUrl(rawUrl) {
   return null;
 }
 
-function isLikelyHexColor(line, hashIndex, digits) {
-  // Reject 3, 6, 8 digit hex-like tokens preceded by css/color indicators or followed by hex letters
+function isLikelyHexColor(line: string, hashIndex: number, digits: string): boolean {
   const after = line.slice(hashIndex + 1 + digits.length);
   if (/^[a-fA-F0-9]/.test(after)) return true;
-  // Exact 6-digit number right after color/bg/fg/css colon like "color: #123456"
   if (digits.length === 6) {
     const before = line.slice(Math.max(0, hashIndex - 20), hashIndex);
     if (/(?:color|bg|fg|hex|fill|stroke|border|background)\s*[:=]\s*['"]?$/i.test(before)) {
@@ -117,25 +99,28 @@ function isLikelyHexColor(line, hashIndex, digits) {
  * Extract all GitHub/GitLab references from terminal text.
  * Returns references ordered from most recent (bottom of screen) to oldest, deduplicated.
  */
-export function extractReferences(input, repoContext = null) {
+export function extractReferences(
+  input: string,
+  repoContext: Partial<RepoContext> | null = null
+): ForgeRef[] {
   const text = stripAnsi(input);
   const lines = text.split(/\r?\n/);
-  const found = [];
+  const found: ForgeRef[] = [];
 
-  const defaultPlatform = repoContext?.platform || "github";
+  const defaultPlatform: Platform = repoContext?.platform || "github";
   const defaultHost = repoContext?.host || (defaultPlatform === "gitlab" ? "gitlab.com" : "github.com");
   const defaultRepo = repoContext?.repo || null;
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx];
-    const occupied = [];
+    const occupied: Array<[number, number]> = [];
 
-    const overlaps = (start, end) =>
+    const overlaps = (start: number, end: number): boolean =>
       occupied.some(([s, e]) => Math.max(s, start) < Math.min(e, end));
 
     // 1. Full URLs
     const urlRe = /https?:\/\/[^\s<>"'`)\]]+/g;
-    let m;
+    let m: RegExpExecArray | null;
     while ((m = urlRe.exec(line)) !== null) {
       const parsed = parseForgeUrl(m[0]);
       if (parsed) {
@@ -161,15 +146,14 @@ export function extractReferences(input, repoContext = null) {
       const number = Number(m[3]);
       if (number <= 0) continue;
 
-      // Avoid matching URL paths or file paths like foo/bar.js#12
       if (/\.(?:js|ts|jsx|tsx|py|go|rs|rb|java|c|cpp|h|md|json|yaml|yml|toml|lua|sh|css|html)$/i.test(repo)) {
         continue;
       }
 
       const isSubgroup = repo.split("/").length > 2;
-      const platform = sigil === "!" || isSubgroup ? "gitlab" : defaultPlatform;
+      const platform: Platform = sigil === "!" || isSubgroup ? "gitlab" : defaultPlatform;
       const host = platform === defaultPlatform ? defaultHost : (platform === "gitlab" ? "gitlab.com" : "github.com");
-      const kind = sigil === "!" ? "mr" : (platform === "gitlab" ? "issue" : "auto");
+      const kind: RefKind = sigil === "!" ? "mr" : (platform === "gitlab" ? "issue" : "auto");
 
       occupied.push([fullStart, fullEnd]);
       found.push({
@@ -200,14 +184,13 @@ export function extractReferences(input, repoContext = null) {
       if (number <= 0) continue;
       if (sigil === "#" && isLikelyHexColor(line, start, digits)) continue;
 
-      // Skip standalone "!1" history expansion noise if not in a gitlab repo unless explicitly selected
       if (sigil === "!" && defaultPlatform !== "gitlab" && !repoContext?.allowGitlabBang) {
         continue;
       }
 
-      const platform = sigil === "!" ? "gitlab" : defaultPlatform;
+      const platform: Platform = sigil === "!" ? "gitlab" : defaultPlatform;
       const host = defaultHost;
-      const kind = sigil === "!" ? "mr" : (platform === "gitlab" ? "issue" : "auto");
+      const kind: RefKind = sigil === "!" ? "mr" : (platform === "gitlab" ? "issue" : "auto");
 
       occupied.push([start, end]);
       found.push({
@@ -225,13 +208,30 @@ export function extractReferences(input, repoContext = null) {
     }
   }
 
-  // Deduplicate keeping the most recent occurrence (bottom of screen first)
-  const seen = new Set();
-  const deduped = [];
+  const byKey = new Map<string, ForgeRef>();
+  const deduped: ForgeRef[] = [];
   for (let i = found.length - 1; i >= 0; i--) {
     const item = found[i];
-    if (seen.has(item.key)) continue;
-    seen.add(item.key);
+    const hostRepo = `${item.host}/${item.repo || "_local"}`.toLowerCase();
+    // On GitHub, issues and PRs share one number namespace (#N), so merge shorthand + URL.
+    // On GitLab, issues (#N) and MRs (!N) are separate namespaces.
+    const dkey = item.platform === "github"
+      ? `github:${hostRepo}:${item.number}`
+      : `${item.platform}:${hostRepo}:${item.kind}:${item.number}`;
+
+    const existing = byKey.get(dkey);
+    if (existing) {
+      if (existing.kind === "auto" && item.kind !== "auto") {
+        existing.kind = item.kind;
+        existing.key = item.key;
+      }
+      if (!existing.url && item.url) {
+        existing.url = item.url;
+      }
+      continue;
+    }
+
+    byKey.set(dkey, item);
     deduped.push(item);
   }
   return deduped;
@@ -240,18 +240,20 @@ export function extractReferences(input, repoContext = null) {
 /**
  * Parse a single user selection or explicit CLI target string (e.g. "#123", "!45", "123", URL).
  */
-export function parseSingleTarget(input, repoContext = null) {
+export function parseSingleTarget(
+  input: string | null | undefined,
+  repoContext: Partial<RepoContext> | null = null
+): ForgeRef | null {
   const trimmed = stripAnsi(input || "").trim();
   if (!trimmed) return null;
 
-  // Bare number like "123" when explicitly passed to CLI
   if (/^\d{1,6}$/.test(trimmed)) {
     const number = Number(trimmed);
     if (number <= 0) return null;
-    const platform = repoContext?.platform || "github";
+    const platform: Platform = repoContext?.platform || "github";
     const host = repoContext?.host || (platform === "gitlab" ? "gitlab.com" : "github.com");
     const repo = repoContext?.repo || null;
-    const kind = platform === "gitlab" ? "issue" : "auto";
+    const kind: RefKind = platform === "gitlab" ? "issue" : "auto";
     return {
       raw: `#${number}`,
       platform,
@@ -264,11 +266,9 @@ export function parseSingleTarget(input, repoContext = null) {
     };
   }
 
-  // Direct URL
   const asUrl = parseForgeUrl(trimmed);
   if (asUrl) return asUrl;
 
-  // Extract from selection snippet (allow !123 even outside gitlab detection)
   const refs = extractReferences(trimmed, {
     ...(repoContext || {}),
     allowGitlabBang: true,

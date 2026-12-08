@@ -1,3 +1,5 @@
+import type { ForgeItem } from "./types.ts";
+
 // Zero-dependency ANSI terminal renderer for GitHub/GitLab Issue, PR, MR, and Diff.
 
 const RESET = "\x1b[0m";
@@ -16,7 +18,7 @@ const FG = {
   cyan: "\x1b[36m",
   white: "\x1b[37m",
   gray: "\x1b[90m",
-};
+} as const;
 
 const BG = {
   green: "\x1b[42m",
@@ -25,14 +27,13 @@ const BG = {
   gray: "\x1b[100m",
   yellow: "\x1b[43m",
   blue: "\x1b[44m",
-};
+} as const;
 
-function visibleWidth(str) {
+function visibleWidth(str: string): number {
   const plain = str.replace(/\x1b\[[0-9;]*m/g, "");
   let w = 0;
   for (const ch of plain) {
-    const code = ch.codePointAt(0);
-    // Approximate CJK / fullwidth double-width characters
+    const code = ch.codePointAt(0) ?? 0;
     if (
       (code >= 0x1100 && code <= 0x115f) ||
       (code >= 0x2e80 && code <= 0xa4cf) ||
@@ -50,10 +51,10 @@ function visibleWidth(str) {
   return w;
 }
 
-function wrapPlainLine(line, width) {
+function wrapPlainLine(line: string, width: number): string[] {
   if (width <= 8) return [line];
   if (visibleWidth(line) <= width) return [line];
-  const out = [];
+  const out: string[] = [];
   let cur = "";
   let curW = 0;
   for (const ch of line) {
@@ -71,7 +72,7 @@ function wrapPlainLine(line, width) {
   return out.length ? out : [""];
 }
 
-function formatDate(iso) {
+function formatDate(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
@@ -85,7 +86,7 @@ function formatDate(iso) {
   return d.toISOString().slice(0, 10);
 }
 
-function stateBadge(state) {
+function stateBadge(state: string): string {
   const s = String(state || "OPEN").toUpperCase();
   if (s === "OPEN" || s === "OPENED") return `${BG.green}${FG.black}${BOLD} OPEN ${RESET}`;
   if (s === "MERGED") return `${BG.magenta}${FG.white}${BOLD} MERGED ${RESET}`;
@@ -94,19 +95,19 @@ function stateBadge(state) {
   return `${BG.blue}${FG.white}${BOLD} ${s} ${RESET}`;
 }
 
-function renderInlineMarkdown(line) {
+function renderInlineMarkdown(line: string): string {
   return line
     .replace(/`([^`]+)`/g, `${FG.cyan}$1${RESET}`)
     .replace(/\*\*([^*]+)\*\*/g, `${BOLD}$1${RESET}`)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, `${UNDERLINE}${FG.blue}$1${RESET} ${DIM}($2)${RESET}`);
 }
 
-function renderMarkdownBlock(md, width) {
+function renderMarkdownBlock(md: string, width: number): string[] {
   if (!md || !md.trim()) {
     return [`${DIM}(No description provided)${RESET}`];
   }
   const rawLines = md.replace(/\r\n/g, "\n").split("\n");
-  const lines = [];
+  const lines: string[] = [];
   let inCode = false;
 
   for (const raw of rawLines) {
@@ -160,7 +161,7 @@ function renderMarkdownBlock(md, width) {
   return lines;
 }
 
-export function renderItemLines(item, width = 80) {
+export function renderItemLines(item: ForgeItem, width = 80): string[] {
   const safeW = Math.max(36, width - 2);
   const sep = `${DIM}${"─".repeat(safeW)}${RESET}`;
   const sigil = item.platform === "gitlab" && item.kind === "mr" ? "!" : "#";
@@ -168,7 +169,7 @@ export function renderItemLines(item, width = 80) {
     item.kind === "pr" ? "Pull Request" : item.kind === "mr" ? "Merge Request" : "Issue";
   const platformLabel = item.platform === "gitlab" ? "GitLab" : "GitHub";
 
-  const lines = [];
+  const lines: string[] = [];
   lines.push(
     `${stateBadge(item.state)} ${BOLD}${FG.cyan}${item.repo || item.host}${sigil}${item.number}${RESET} ${DIM}(${platformLabel} ${kindLabel})${RESET}`
   );
@@ -179,11 +180,10 @@ export function renderItemLines(item, width = 80) {
   }
   lines.push("");
 
-  // Metadata rows
   const meta = [
     `${DIM}Author:${RESET} ${FG.white}@${item.author}${RESET}`,
     item.updatedAt ? `${DIM}Updated:${RESET} ${formatDate(item.updatedAt)}` : null,
-  ].filter(Boolean);
+  ].filter((x): x is string => Boolean(x));
   lines.push(meta.join("   "));
 
   if (item.branch) {
@@ -206,12 +206,11 @@ export function renderItemLines(item, width = 80) {
     lines.push(`${DIM}URL:${RESET} ${UNDERLINE}${FG.blue}${item.url}${RESET}`);
   }
 
-  // CI checks summary
   if (item.checks?.length) {
     const pass = item.checks.filter((c) => c.status === "pass").length;
     const fail = item.checks.filter((c) => c.status === "fail").length;
     const pending = item.checks.length - pass - fail;
-    const summaryParts = [];
+    const summaryParts: string[] = [];
     if (pass) summaryParts.push(`${FG.green}✓ ${pass} passed${RESET}`);
     if (fail) summaryParts.push(`${FG.red}✗ ${fail} failed${RESET}`);
     if (pending) summaryParts.push(`${FG.yellow}○ ${pending} pending${RESET}`);
@@ -241,12 +240,12 @@ export function renderItemLines(item, width = 80) {
   return lines;
 }
 
-export function renderDiffLines(diffText, width = 80) {
+export function renderDiffLines(diffText: string, width = 80): string[] {
   const safeW = Math.max(36, width - 2);
   if (!diffText || !diffText.trim()) {
     return [`${DIM}(Empty diff)${RESET}`];
   }
-  const out = [];
+  const out: string[] = [];
   for (const raw of diffText.replace(/\r\n/g, "\n").split("\n")) {
     let color = "";
     if (raw.startsWith("diff --git") || raw.startsWith("+++") || raw.startsWith("---")) {

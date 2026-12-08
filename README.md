@@ -1,52 +1,108 @@
 # rex-forge
 
-在 [Rex](https://www.superlogical.com/rex/docs) 终端中，一键拾取或选中/点击 GitHub（`gh`）与 GitLab（`glab`）的 Issue / PR / MR 序号（`#123`、`!45`、`owner/repo#123`、`group/sub/repo!45` 或完整 URL），在**同 Tab 复用的右侧分屏（或浮窗）Pane** 中查看详情与 Diff。
+**GitHub & GitLab Issue / PR / MR Preview Pane for [Rex](https://www.superlogical.com/rex/docs) Terminal.**
 
-## 特性
+Pick, select, or click any `#123`, `!45`, `owner/repo#123`, `group/sub/repo!45`, or full GitHub / GitLab URL in Rex terminal to open details & diffs in a **reusable split or floating pane** — powered directly by your local `gh` and `glab` CLI logins with zero extra tokens.
 
-- **双平台支持（零额外 Token 配置）**：直接复用本地已登录的 `gh`（GitHub / GitHub Enterprise）与 `glab`（GitLab / 自建 GitLab，支持多级 subgroup）。
-- **双触发模式**：
-  - **零常驻快捷键 Picker（默认 `cmd+shift+i`）**：抓取当前终端屏幕里的所有 `#123` / `!45` / 跨仓引用 / URL，弹出 Rex 原生 `rex.ui.pick` 列表，也支持直接输入任意编号或链接。
-  - **可选后台 Watcher**：在 Rex 命令面板执行 **Start Forge Auto-Preview Watcher**，即可在任意 Session 中**鼠标选中 `#123` / `!45` / 跨仓引用**或**点击 GitHub/GitLab 链接**时自动弹出预览 Pane。
-- **同 Tab 单例复用 + 热更新**：同一 Tab 多次点击不同序号时，通过 `SIGUSR1` 原地刷新已有预览 Pane，不会越点越乱。
-- **交互式详情视图**：展示状态徽章、作者、分支、Diff 统计、Review 状态、Labels、CI Checks、Markdown 正文与评论；支持 `j/k` 滚动、`d` 切换 Diff、`o` 浏览器打开、`c` 复制链接、`r` 刷新、`q` 退出。
-- **零外部 npm 依赖**：纯 Node.js 20+ 原生模块 + 极薄 Rex Lua 胶水层。
+> 在 [Rex](https://www.superlogical.com/rex/docs) 终端中一键拾取、鼠标选中或点击 GitHub（`gh`）与 GitLab（`glab`）的 Issue / PR / MR 编号或链接，在**同 Tab 复用的右侧分屏（或浮窗）Pane** 中查看详情、评论与 Diff。
 
-## 安装
+---
 
-确保已安装 Node.js 20+、`rex` CLI，以及登录好的 `gh` 或 `glab`：
+## Features / 特性
+
+- **Dual-Platform, Zero Token Setup / 双平台零配置**：Reuses your authenticated `gh` (GitHub / GitHub Enterprise) and `glab` (GitLab / self-hosted GitLab with nested subgroups).
+- **Smart Picker (`cmd+shift+i`) / 快捷键拾取列表**：
+  - Scans the current terminal pane for `#123`, `!45`, cross-repo refs, and full URLs.
+  - Deduplicates shorthand + URL for the same item, fetches real Issue/PR/MR titles in parallel (with a 5-minute local cache), and displays clean compact entries (no truncated full URLs).
+  - Supports typing any `#123`, `!45`, `owner/repo#123`, or URL directly.
+- **Auto-Preview Background Watcher / 自动预览监听**：
+  - Auto-starts on Rex load (unique background process across all sessions).
+  - Reacts to mouse selection (`terminal.selection_copied`), TUI OSC 52 copy (`terminal.clipboard_written`, e.g. `agy`, `claude`, `nvim`, `tmux`), and link clicks (`terminal.url_clicked`).
+- **Single Reusable Pane per Tab / 同 Tab 单例复用**：
+  - Clicking or picking different references in the same tab hot-reloads the existing preview pane via `SIGUSR1` instead of spawning cluttered splits.
+- **Interactive Detail & Diff TUI / 交互式详情与 Diff 视图**：
+  - Shows status badges, author, branches, diff stats, review decision, labels, CI checks, Markdown body, and comments.
+  - Keys: `j/k` scroll, `d` toggle Diff, `o` open in browser, `c` copy URL, `r` refresh, `q` quit.
+- **Zero Runtime Dependencies / 零运行时依赖**：Native TypeScript (Node.js 22.18+ / TypeScript 7.1 RC typecheck via `pnpm`) + thin Rex Lua glue.
+
+---
+
+## Requirements / 环境要求
+
+- [Rex](https://www.superlogical.com/rex/docs) terminal & `rex` CLI
+- Node.js `>= 22.18.0` (native TypeScript execution)
+- [`gh`](https://cli.github.com/) (GitHub) and/or [`glab`](https://gitlab.com/gitlab-org/cli) (GitLab), already authenticated
+- `pnpm` (for development / typechecking)
+
+---
+
+## Installation / 安装
 
 ```sh
-node install.js
-# 或指定自定义快捷键：
-node install.js ctrl+alt+i
+git clone https://github.com/elricli/rex-forge.git
+cd rex-forge
+
+# Install into ~/.config/rex/init.lua (default hotkey: cmd+shift+i)
+node install.ts
+
+# Or use a custom hotkey:
+node install.ts ctrl+alt+i
 ```
 
-安装脚本会自动备份 `~/.config/rex/init.lua`，写入 `dofile` 与快捷键绑定，并执行 `rex config check && rex config reload`（校验失败会自动回滚）。
+The installer backs up `~/.config/rex/init.lua`, appends `dofile(...)` and `rex.bind(...)`, and runs `rex config check && rex config reload` (automatically rolling back if validation fails).
 
-## 自定义配置
+---
 
-在 `~/.config/rex/init.lua` 中，可在 `dofile(...)` **之前**设置 `_G.REX_FORGE_CONFIG`：
+## Configuration / 自定义配置
+
+Set `_G.REX_FORGE_CONFIG` in `~/.config/rex/init.lua` **before** `dofile(...)`:
 
 ```lua
 _G.REX_FORGE_CONFIG = {
-  mode = "split",        -- "split"（默认右侧分屏）或 "floating"（浮窗）
-  direction = "right",   -- "right" | "left" | "above" | "below"
-  ratio = 0.42,          -- 分屏占比
-  focus = true,          -- 打开时是否聚焦到预览 pane
-  watch_selection = true,-- watcher 是否响应选中 #123 / !45
-  watch_url = true,      -- watcher 是否响应点击 GitHub/GitLab URL
+  mode = "split",             -- "split" (default) or "floating"
+  direction = "right",        -- "right" | "left" | "above" | "below"
+  ratio = 0.42,               -- split pane ratio (0.2..0.8)
+  focus = true,               -- focus preview pane when opened
+  auto_start_watcher = true,  -- auto-start background watcher on Rex load
+  watch_selection = true,     -- react to mouse selection & OSC 52 clipboard copy
+  watch_url = true,           -- react to terminal URL clicks
 }
+
+dofile("/path/to/rex-forge/lua/rex-forge.lua")
+rex.bind("cmd+shift+i", "forge_pick")
 ```
 
-## CLI 直接使用
+### Rex Command Palette Actions
+
+| Action | Description |
+| --- | --- |
+| `forge_pick` | Pick an Issue / PR / MR from the current pane (`cmd+shift+i`) |
+| `forge_input` | Type an Issue / PR / MR number or URL manually |
+| `forge_watcher_start` | Start or restart the background auto-preview watcher |
+| `forge_watcher_stop` | Stop the background watcher |
+
+---
+
+## CLI Usage / 命令行直接使用
 
 ```sh
-# 直接在当前终端查看
-node bin/rex-forge.js view '#123'
-node bin/rex-forge.js view 'https://github.com/cli/cli/issues/1'
+# Preview directly in the current terminal
+node bin/rex-forge.ts view '#123'
+node bin/rex-forge.ts view 'https://github.com/cli/cli/issues/1'
 
-# 从 Rex 内部打开/刷新右侧预览 Pane
-node bin/rex-forge.js open '#123' --mode split
-node bin/rex-forge.js open '!45' --mode floating
+# Open or hot-reload a Rex preview pane
+node bin/rex-forge.ts open '#123' --mode split
+node bin/rex-forge.ts open '!45' --mode floating
 ```
+
+## Development / 开发
+
+```sh
+pnpm install
+pnpm typecheck
+pnpm test
+```
+
+## License
+
+MIT

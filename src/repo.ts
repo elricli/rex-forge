@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import type { Platform, RepoContext } from "./types.ts";
 
 /**
  * Convert Rex's file://hostname/path pwd URL into a local filesystem path.
  */
-export function normalizePwd(rawPwd) {
+export function normalizePwd(rawPwd: string | null | undefined): string | null {
   if (!rawPwd || typeof rawPwd !== "string") return null;
   const trimmed = rawPwd.trim();
   if (!trimmed) return null;
@@ -24,13 +25,12 @@ export function normalizePwd(rawPwd) {
 /**
  * Parse a git remote URL (SSH, HTTPS, or ssh://) into { host, repo, platform }.
  */
-export function parseGitRemoteUrl(remoteUrl) {
+export function parseGitRemoteUrl(remoteUrl: string | null | undefined): RepoContext | null {
   if (!remoteUrl || typeof remoteUrl !== "string") return null;
   const trimmed = remoteUrl.trim();
-  let host = null;
-  let pathPart = null;
+  let host: string | null = null;
+  let pathPart: string | null = null;
 
-  // SCP-like SSH: git@github.com:owner/repo.git
   const scpMatch = trimmed.match(/^(?:[^@]+@)?([^:/]+):(.+?)(?:\.git)?\/?$/);
   if (scpMatch && !trimmed.includes("://")) {
     host = scpMatch[1];
@@ -48,13 +48,12 @@ export function parseGitRemoteUrl(remoteUrl) {
   if (!host || !pathPart || !pathPart.includes("/")) return null;
 
   const lowerHost = host.toLowerCase();
-  let platform = "github";
-  if (lowerHost.includes("gitlab") || lowerHost.startsWith("git.") && pathPart.split("/").length > 2) {
+  let platform: Platform = "github";
+  if (lowerHost.includes("gitlab") || (lowerHost.startsWith("git.") && pathPart.split("/").length > 2)) {
     platform = "gitlab";
   } else if (lowerHost.includes("github")) {
     platform = "github";
   } else if (pathPart.split("/").length > 2) {
-    // Nested subgroups are strongly indicative of GitLab
     platform = "gitlab";
   }
 
@@ -66,7 +65,7 @@ export function parseGitRemoteUrl(remoteUrl) {
   };
 }
 
-function runGit(args, cwd) {
+function runGit(args: string[], cwd: string): string | null {
   try {
     return execFileSync("git", args, {
       cwd,
@@ -82,14 +81,13 @@ function runGit(args, cwd) {
 /**
  * Detect git repository context (platform, host, repo, rootDir) from a working directory.
  */
-export function detectRepoFromCwd(rawCwd) {
+export function detectRepoFromCwd(rawCwd: string | null | undefined): RepoContext | null {
   const cwd = normalizePwd(rawCwd);
   if (!cwd || !fs.existsSync(cwd)) return null;
 
   const rootDir = runGit(["rev-parse", "--show-toplevel"], cwd);
   if (!rootDir) return null;
 
-  // Prefer upstream/origin, fallback to first remote
   let remoteUrl =
     runGit(["remote", "get-url", "origin"], rootDir) ||
     runGit(["remote", "get-url", "upstream"], rootDir);

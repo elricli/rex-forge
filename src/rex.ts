@@ -4,12 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { OpenPaneOptions, PaneState } from "./types.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI_BIN = path.resolve(__dirname, "..", "bin", "rex-forge.js");
+const CLI_BIN = path.resolve(__dirname, "..", "bin", "rex-forge.ts");
 const STATE_DIR = path.join(os.tmpdir(), "rex-forge-panes");
 
-function runRex(args) {
+function runRex(args: string[]): string {
   const out = execFileSync("rex", args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -18,12 +19,12 @@ function runRex(args) {
   return out.trim();
 }
 
-function runRexJson(args) {
+function runRexJson<T>(args: string[]): T | null {
   const out = runRex(args);
-  return out ? JSON.parse(out) : null;
+  return out ? (JSON.parse(out) as T) : null;
 }
 
-function getStateFilePath(sessionId, windowId) {
+function getStateFilePath(sessionId: string | null, windowId: string | null): string {
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const key = crypto
     .createHash("sha1")
@@ -33,7 +34,7 @@ function getStateFilePath(sessionId, windowId) {
   return path.join(STATE_DIR, `pane-${key}.json`);
 }
 
-function isProcessAlive(pid) {
+function isProcessAlive(pid: number | null | undefined): boolean {
   if (!pid || typeof pid !== "number") return false;
   try {
     process.kill(pid, 0);
@@ -43,30 +44,36 @@ function isProcessAlive(pid) {
   }
 }
 
-function isBlockAlive(sessionId, blockId) {
+function isBlockAlive(sessionId: string | null, blockId: string | null): boolean {
   if (!blockId) return false;
   try {
     const args = ["api", "call"];
     if (sessionId) args.push("-s", sessionId);
     args.push("session.describe_block", JSON.stringify({ block_id: blockId }));
-    const res = runRexJson(args);
+    const res = runRexJson<{ block?: { block_id?: string } }>(args);
     return Boolean(res?.block?.block_id);
   } catch {
     return false;
   }
 }
 
-export function getBlockWindowId(sessionId, blockId) {
+export function getBlockWindowId(sessionId: string | null, blockId?: string): string | null {
   if (!blockId) return null;
   try {
     const args = ["api", "call"];
     if (sessionId) args.push("-s", sessionId);
     args.push("session.describe_block", JSON.stringify({ block_id: blockId }));
-    const res = runRexJson(args);
+    const res = runRexJson<{ block?: { window_id?: string } }>(args);
     return res?.block?.window_id || null;
   } catch {
     return null;
   }
+}
+
+export interface OpenPaneResult {
+  reused: boolean;
+  blockId: string | null;
+  stateFile: string;
 }
 
 /**
@@ -78,11 +85,11 @@ export function openInRexPane({
   sessionId,
   anchorBlockId,
   windowId,
-  mode = "split", // "split" | "floating"
+  mode = "split",
   direction = "right",
   ratio = 0.42,
   focus = true,
-}) {
+}: OpenPaneOptions): OpenPaneResult {
   const targetSession = sessionId || process.env.REX_BLOCK || null;
   const resolvedWindow = windowId || getBlockWindowId(targetSession, anchorBlockId);
   const stateFile = getStateFilePath(targetSession, resolvedWindow);
@@ -92,15 +99,16 @@ export function openInRexPane({
   // 1. Try to hot-reload existing reusable viewer pane in this window
   if (fs.existsSync(stateFile)) {
     try {
-      const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as PaneState;
       if (state.blockId && isProcessAlive(state.pid) && isBlockAlive(targetSession, state.blockId)) {
         fs.writeFileSync(
           stateFile,
           JSON.stringify({ ...state, ref, cwd }, null, 2)
         );
-        process.kill(state.pid, "SIGUSR1");
+        if (state.pid) {
+          process.kill(state.pid, "SIGUSR1");
+        }
 
-        // Update block label and optionally focus it
         try {
           const base = targetSession ? ["api", "call", "-s", targetSession] : ["api", "call"];
           runRex([...base, "session.set_block_label", JSON.stringify({ block_id: state.blockId, label })]);
@@ -118,7 +126,8 @@ export function openInRexPane({
   }
 
   // 2. Write initial state and spawn a new Rex pane (split or floating layer)
-  fs.writeFileSync(stateFile, JSON.stringify({ ref, cwd, blockId: null, pid: null }, null, 2));
+  const initialState: PaneState = { ref, cwd, blockId: null, pid: null };
+  fs.writeFileSync(stateFile, JSON.stringify(initialState, null, 2));
 
   const viewerCommand = [
     process.execPath,
@@ -145,22 +154,24 @@ export function openInRexPane({
   };
 
   const apiBase = targetSession ? ["api", "call", "-s", targetSession] : ["api", "call"];
-  let res;
+  let res: { block_ids?: string[] } | null;
 
   if (mode === "floating") {
-    const payload = {
+    const payload: Record<string, unknown> = {
       bounds: [0.12, 0.08, 0.76, 0.82],
       layout: blockSpec,
       focus,
     };
     if (resolvedWindow) payload.window_id = resolvedWindow;
-    res = runRexJson([...apiBase, "session.new_layer", JSON.stringify(payload)]);
+    res = runRexJson<{ block_ids?: string[] }>([...apiBase, "session.new_layer", JSON.stringify(payload)]);
   } else {
     const splitDir = direction === "above" || direction === "below" ? "vertical" : "horizontal";
     const splitSide = direction === "left" || direction === "above" ? "before" : "after";
-    const beforeRatio = splitSide === "after" ? Math.max(0.2, Math.min(0.8, 1 - ratio)) : Math.max(0.2, Math.min(0.8, ratio));
+    const beforeRatio = splitSide === "after"
+      ? Math.max(0.2, Math.min(0.8, 1 - ratio))
+      : Math.max(0.2, Math.min(0.8, ratio));
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       direction: splitDir,
       side: splitSide,
       ratio: beforeRatio,
@@ -172,13 +183,13 @@ export function openInRexPane({
     } else if (resolvedWindow) {
       payload.window_id = resolvedWindow;
     }
-    res = runRexJson([...apiBase, "session.new_split", JSON.stringify(payload)]);
+    res = runRexJson<{ block_ids?: string[] }>([...apiBase, "session.new_split", JSON.stringify(payload)]);
   }
 
   const blockId = res?.block_ids?.[0] || null;
   if (blockId) {
     try {
-      const current = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      const current = JSON.parse(fs.readFileSync(stateFile, "utf8")) as PaneState;
       fs.writeFileSync(stateFile, JSON.stringify({ ...current, blockId }, null, 2));
     } catch {
       // ignore

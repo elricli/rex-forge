@@ -4,14 +4,20 @@
   "description": "Click or pick GitHub/GitLab issue & PR/MR references in Rex terminal to open a reusable detail pane",
   "type": "module",
   "bin": {
-    "rex-forge": "./bin/rex-forge.js"
+    "rex-forge": "./bin/rex-forge.ts"
   },
+  "packageManager": "pnpm@12.26.0",
   "scripts": {
-    "test": "node --test test/*.test.js",
-    "install:rex": "node install.js"
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "install:rex": "node install.ts"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.18.0"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "7.1.1-rc"
+  }
 }

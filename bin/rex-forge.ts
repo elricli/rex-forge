@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import { extractReferences, parseSingleTarget } from "../src/parser.js";
-import { detectRepoFromCwd, normalizePwd } from "../src/repo.js";
-import { openInRexPane } from "../src/rex.js";
-import { runViewer } from "../src/viewer.js";
+import { enrichRefTitles } from "../src/forge.ts";
+import { extractReferences, parseSingleTarget } from "../src/parser.ts";
+import { detectRepoFromCwd, normalizePwd } from "../src/repo.ts";
+import { openInRexPane } from "../src/rex.ts";
+import { runViewer } from "../src/viewer.ts";
+import type { ForgeRef, OpenPaneOptions, PaneState } from "../src/types.ts";
 
-function parseArgs(argv) {
-  const flags = {};
-  const positional = [];
+interface ParsedArgs {
+  flags: Record<string, string | boolean>;
+  positional: string[];
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const flags: Record<string, string | boolean> = {};
+  const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg.startsWith("--")) {
@@ -31,12 +38,17 @@ function parseArgs(argv) {
   return { flags, positional };
 }
 
-function readStdinSync() {
+function flagStr(flags: Record<string, string | boolean>, key: string): string | undefined {
+  const val = flags[key];
+  return typeof val === "string" ? val : undefined;
+}
+
+function readStdinSync(): string {
   if (process.stdin.isTTY) return "";
   return fs.readFileSync(0, "utf8");
 }
 
-function printUsage() {
+function printUsage(): void {
   console.log(`rex-forge - Open GitHub/GitLab Issue & PR/MR details in a reusable Rex pane
 
 Usage:
@@ -58,7 +70,7 @@ Open options:
 `);
 }
 
-async function main() {
+async function main(): Promise<void> {
   const [cmd, ...rest] = process.argv.slice(2);
   const { flags, positional } = parseArgs(rest);
 
@@ -67,12 +79,15 @@ async function main() {
     return;
   }
 
-  const cwd = normalizePwd(flags.cwd) || process.cwd();
+  const cwd = normalizePwd(flagStr(flags, "cwd")) || process.cwd();
   const repoContext = detectRepoFromCwd(cwd);
 
   if (cmd === "scan") {
     const text = readStdinSync();
     const refs = extractReferences(text, repoContext);
+    if (flags["with-titles"]) {
+      await enrichRefTitles(refs, { cwd });
+    }
     console.log(JSON.stringify({ repoContext, refs }));
     return;
   }
@@ -89,9 +104,10 @@ async function main() {
   }
 
   if (cmd === "open") {
-    let ref = null;
-    if (flags["ref-json"]) {
-      ref = JSON.parse(flags["ref-json"]);
+    let ref: ForgeRef | null = null;
+    const refJson = flagStr(flags, "ref-json");
+    if (refJson) {
+      ref = JSON.parse(refJson) as ForgeRef;
     } else {
       const target = positional[0];
       ref = parseSingleTarget(target, repoContext);
@@ -106,15 +122,18 @@ async function main() {
       process.exit(1);
     }
 
+    const dir = flagStr(flags, "direction") as OpenPaneOptions["direction"] | undefined;
+    const ratioStr = flagStr(flags, "ratio");
+
     const result = openInRexPane({
       ref,
       cwd,
-      sessionId: flags.session,
-      anchorBlockId: flags.block || process.env.REX_BLOCK,
-      windowId: flags.window,
-      mode: flags.mode === "floating" ? "floating" : "split",
-      direction: flags.direction || "right",
-      ratio: flags.ratio ? Number(flags.ratio) : 0.42,
+      sessionId: flagStr(flags, "session"),
+      anchorBlockId: flagStr(flags, "block") || process.env.REX_BLOCK,
+      windowId: flagStr(flags, "window"),
+      mode: flagStr(flags, "mode") === "floating" ? "floating" : "split",
+      direction: dir || "right",
+      ratio: ratioStr ? Number(ratioStr) : 0.42,
       focus: flags["no-focus"] ? false : true,
     });
     console.log(JSON.stringify({ ok: true, ref, ...result }));
@@ -122,12 +141,13 @@ async function main() {
   }
 
   if (cmd === "view") {
-    if (flags["state-file"]) {
-      const state = JSON.parse(fs.readFileSync(flags["state-file"], "utf8"));
+    const stateFile = flagStr(flags, "state-file");
+    if (stateFile) {
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as PaneState;
       await runViewer({
         ref: state.ref,
         cwd: state.cwd || cwd,
-        stateFile: flags["state-file"],
+        stateFile,
       });
       return;
     }
@@ -147,7 +167,8 @@ async function main() {
   process.exit(1);
 }
 
-main().catch((err) => {
-  console.error(err?.message || String(err));
+main().catch((err: unknown) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(msg);
   process.exit(1);
 });
