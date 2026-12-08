@@ -366,6 +366,7 @@ export async function fetchForgeDiff(
 interface TitleCacheEntry {
   exists: boolean;
   title?: string;
+  state?: string;
   kind?: "issue" | "pr" | "mr";
   url?: string;
   error?: string;
@@ -376,9 +377,18 @@ export interface VerifyRefResult {
   exists: boolean;
   definite: boolean;
   title?: string;
+  state?: string;
   kind?: "issue" | "pr" | "mr";
   url?: string;
   error?: string;
+}
+
+function normalizeRefState(raw?: string | null, isDraft?: boolean): string | undefined {
+  if (isDraft) return "draft";
+  if (!raw) return undefined;
+  const s = raw.toLowerCase();
+  if (s === "opened") return "open";
+  return s;
 }
 
 const TITLE_CACHE_PATH = path.join(os.tmpdir(), "rex-forge-title-cache.json");
@@ -456,13 +466,19 @@ async function fetchRefVerification(
     try {
       const data = JSON.parse(res.stdout) as {
         title?: string;
+        state?: string;
+        draft?: boolean;
         html_url?: string;
-        pull_request?: unknown;
+        pull_request?: { merged_at?: string | null };
       };
+      const state = data.pull_request?.merged_at
+        ? "merged"
+        : normalizeRefState(data.state, data.draft);
       return {
         exists: true,
         definite: true,
         title: data.title,
+        state,
         kind: data.pull_request ? "pr" : "issue",
         url: data.html_url,
       };
@@ -487,11 +503,12 @@ async function fetchRefVerification(
     };
   }
   try {
-    const data = JSON.parse(res.stdout) as { title?: string; web_url?: string };
+    const data = JSON.parse(res.stdout) as { title?: string; state?: string; draft?: boolean; web_url?: string };
     return {
       exists: true,
       definite: true,
       title: data.title,
+      state: normalizeRefState(data.state, data.draft),
       kind: sub === "mr" ? "mr" : "issue",
       url: data.web_url,
     };
@@ -518,11 +535,12 @@ export async function verifyRef(
   const cache = readTitleCache();
   const cacheKey = getRefCacheKey(ref);
   const cached = cache[cacheKey];
-  if (cached) {
+  if (cached && (!cached.exists || cached.state)) {
     return {
       exists: cached.exists,
       definite: true,
       title: cached.title,
+      state: cached.state,
       kind: cached.kind,
       url: cached.url,
       error: cached.error,
@@ -534,6 +552,7 @@ export async function verifyRef(
     cache[cacheKey] = {
       exists: result.exists,
       title: result.title,
+      state: result.state,
       kind: result.kind,
       url: result.url,
       error: result.error,
@@ -559,7 +578,7 @@ async function batchVerifyGitHubRepo(
 
   const aliases = refs.map(
     (r, idx) =>
-      `n${idx}: issueOrPullRequest(number: ${r.number}) { __typename ... on Issue { title url } ... on PullRequest { title url } }`
+      `n${idx}: issueOrPullRequest(number: ${r.number}) { __typename ... on Issue { title url state } ... on PullRequest { title url state isDraft } }`
   );
   const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases.join(" ")} } }`;
   const args = ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
@@ -574,7 +593,10 @@ async function batchVerifyGitHubRepo(
   try {
     const payload = JSON.parse(res.stdout) as {
       data?: {
-        repository?: Record<string, { __typename?: string; title?: string; url?: string } | null> | null;
+        repository?: Record<
+          string,
+          { __typename?: string; title?: string; url?: string; state?: string; isDraft?: boolean } | null
+        > | null;
       };
     };
     const repoNode = payload.data?.repository;
@@ -594,6 +616,7 @@ async function batchVerifyGitHubRepo(
           exists: true,
           definite: true,
           title: node.title,
+          state: normalizeRefState(node.state, node.isDraft),
           kind: node.__typename === "PullRequest" ? "pr" : "issue",
           url: node.url,
         });
@@ -627,8 +650,8 @@ async function batchVerifyGitLabRepo(
   if (!res.ok) return results;
 
   try {
-    const items = JSON.parse(res.stdout) as Array<{ iid?: number; title?: string; web_url?: string }>;
-    const byIid = new Map<number, { title?: string; web_url?: string }>();
+    const items = JSON.parse(res.stdout) as Array<{ iid?: number; title?: string; state?: string; draft?: boolean; web_url?: string }>;
+    const byIid = new Map<number, { title?: string; state?: string; draft?: boolean; web_url?: string }>();
     for (const item of items) {
       if (typeof item.iid === "number") byIid.set(item.iid, item);
     }
@@ -640,6 +663,7 @@ async function batchVerifyGitLabRepo(
           exists: true,
           definite: true,
           title: hit.title,
+          state: normalizeRefState(hit.state, hit.draft),
           kind,
           url: hit.web_url,
         });
@@ -680,9 +704,10 @@ export async function enrichRefTitles(
     }
     const cacheKey = getRefCacheKey(ref);
     const cached = cache[cacheKey];
-    if (cached) {
+    if (cached && (!cached.exists || cached.state)) {
       if (cached.exists) {
         if (cached.title) ref.title = cached.title;
+        if (cached.state) ref.state = cached.state;
         if (ref.kind === "auto" && cached.kind) ref.kind = cached.kind;
         if (!ref.url && cached.url) ref.url = cached.url;
         keep.set(ref, true);
@@ -722,6 +747,7 @@ export async function enrichRefTitles(
       }
       if (fetched.exists) {
         if (fetched.title) ref.title = fetched.title;
+        if (fetched.state) ref.state = fetched.state;
         if (ref.kind === "auto" && fetched.kind) ref.kind = fetched.kind;
         if (!ref.url && fetched.url) ref.url = fetched.url;
         keep.set(ref, true);
@@ -732,6 +758,7 @@ export async function enrichRefTitles(
         cache[getRefCacheKey(ref)] = {
           exists: fetched.exists,
           title: fetched.title,
+          state: fetched.state,
           kind: fetched.kind,
           url: fetched.url,
           error: fetched.error,

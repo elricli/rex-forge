@@ -227,16 +227,21 @@ rex.action{
   local by_id = {}
   for idx, r in ipairs(refs) do
     local id = tostring(idx)
-    local badge_sigil = (r.kind == "pr" or r.kind == "mr") and "!" or "#"
+    local sigil = (r.platform == "gitlab" and r.kind == "mr") and "!" or "#"
+    local kind_label = r.kind == "pr" and "PR" or (r.kind == "mr" and "MR" or (r.kind == "issue" and "Issue" or "Ref"))
     local short_repo = (r.repo and r.repo:match("([^/]+)$")) or r.host or r.platform
-    local ref_label = string.format("%s/%s%d", short_repo, badge_sigil, r.number or 0)
-    local raw_title = (type(r.title) == "string" and r.title ~= "") and r.title or (r.context or ref_label)
-    local title = truncate_text(raw_title, 30)
+    local ref_part = string.format("%s %s%d", kind_label, sigil, r.number or 0)
+    local subtitle = (type(r.state) == "string" and r.state ~= "")
+      and string.format("%s · %s", ref_part, r.state)
+      or ref_part
+    local raw_title = (type(r.title) == "string" and r.title ~= "") and r.title or (r.context or ref_part)
+    local title = truncate_text(raw_title, 42)
 
     table.insert(items, {
       id = id,
       title = title,
-      detail = ref_label,
+      subtitle = subtitle,
+      detail = short_repo,
     })
     by_id[id] = r
   end

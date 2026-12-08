@@ -22,6 +22,7 @@ export interface ForgeRef {
   kind: RefKind;
   number: number;
   title?: string;
+  state?: string;
   url?: string;
   line?: number;
   context?: string;
