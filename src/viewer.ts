@@ -104,7 +104,7 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     process.stdout.write(buf);
   };
 
-  const loadCurrent = async (): Promise<void> => {
+  const loadCurrent = async (forceRefresh = false): Promise<void> => {
     loading = true;
     errorText = null;
     mode = "detail";
@@ -112,7 +112,7 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     statusMessage = "";
     draw();
 
-    const res = await fetchForgeItem(currentRef, { cwd: currentCwd });
+    const res = await fetchForgeItem(currentRef, { cwd: currentCwd, forceRefresh });
     loading = false;
     if (!res.ok) {
       currentItem = null;
@@ -235,7 +235,7 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
       scroll = lines.length;
       draw();
     } else if (key === "r") {
-      void loadCurrent();
+      void loadCurrent(true);
     } else if (key === "d") {
       void toggleDiff();
     } else if (key === "o") {

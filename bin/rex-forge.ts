@@ -104,6 +104,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === "warm") {
+    const text = await readStdin(MAX_SCAN_BYTES);
+    const refs = extractReferences(text, repoContext);
+    if (refs.length > 0) {
+      const { enrichRefTitles } = await import("../src/forge.ts");
+      await enrichRefTitles(refs, { cwd, verify: true, allowStale: false });
+    }
+    return;
+  }
+
   if (cmd === "parse") {
     const target = positional[0] || (await readStdin());
     const ref = parseSingleTarget(target, repoContext);

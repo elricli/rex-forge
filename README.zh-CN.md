@@ -10,10 +10,11 @@
 
 ## 特性
 
-- **双平台支持，零 Token 配置**：直接复用本地已登录的 `gh`（GitHub / GitHub Enterprise）与 `glab`（GitLab / 自建 GitLab，支持多级 subgroup）。
+- **双平台 & Git / Jujutsu（`.jj`）双 VCS 支持，零 Token 配置**：直接复用本地已登录的 `gh`（GitHub / GitHub Enterprise）与 `glab`（GitLab / 自建 GitLab，支持多级 subgroup）；自动识别 **Git**（`.git` 与 worktree）以及 **Jujutsu**（`.jj` colocated、非 colocated 仓库与独立 jj workspace）。
 - **智能快捷键 Picker（默认 `cmd+shift+i`）**：
-  - 自动扫描当前终端屏幕中的 `#123`、`!45`、跨仓引用与完整 URL。
-  - 自动合并同一编号的简写与完整链接，并行校验远端存在性（过滤无效占位编号）并拉取真实标题（带本地缓存，超长自动截断 `...`），以紧凑格式展示。
+  - 自动扫描当前终端屏幕中的 `#123`、`!45`、跨仓引用与完整 URL（兼容中文全角标点边界）。
+  - 自动合并同一编号的简写与完整链接，通过 GitHub GraphQL / GitLab 批量接口校验存在性，展示完整标题、类型、编号与状态（`open` / `closed` / `merged` / `draft`）。
+  - **Lua 热路径秒开**：缓存命中时直接在 Rex 内置 Lua VM 完成解析与读缓存（< 5 ms，零 Node.js 子进程启动），配合后台 watcher 自动预热与 stale-while-revalidate 缓存。
   - 支持直接手动输入任意编号或链接；打开前先校验存在性，不存在时直接提示错误、不会展开多余的空 Pane。
 - **默认自启后台 Watcher**：
   - Rex 加载 `init.lua` 时自动拉起唯一一个跨 Session 后台监听进程。
@@ -21,8 +22,8 @@
 - **同 Tab 单例复用 + 热更新**：
   - 在同一 Tab 多次切换查看不同编号时，通过 `SIGUSR1` 原地刷新已有预览 Pane，不会越开越乱。
 - **交互式详情与 Diff 视图**：
-  - 展示状态徽章、作者、分支、Diff 统计、Review 状态、Labels、CI Checks、Markdown 正文与评论。
-  - 快捷键：`j/k` 滚动、`d` 切换 Diff、`o` 浏览器打开、`c` 复制链接、`r` 刷新、`q` 退出。
+  - 展示状态徽章、作者、分支、Diff 统计、Review 状态、Labels、GitHub Actions / CI Checks、PR Reviews、Markdown 正文与评论（带 5 分钟详情缓存，来回切换秒开）。
+  - 快捷键：`j/k` 滚动、`d` 切换 Diff、`o` 浏览器打开、`c` 复制链接、`r` 强制刷新、`q` 退出。
 - **零运行时依赖**：原生 TypeScript（Node.js 22.18+ 直接运行，开发期通过 `pnpm` + TypeScript 7.1 RC 类型检查）+ 极薄 Rex Lua 胶水层。
 
 ---

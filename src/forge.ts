@@ -1,11 +1,14 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { CheckItem, CommentItem, DiffResult, FetchResult, ForgeItem, ForgeRef, ReviewItem } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI_BIN = path.resolve(__dirname, "..", "bin", "rex-forge.ts");
 
 function buildSafePath(): string {
   const home = os.homedir();
@@ -78,17 +81,6 @@ function normalizeCheckStatus(rawStatus: string): CheckItem["status"] {
   return "pending";
 }
 
-function normalizeGhChecks(rollup: unknown): CheckItem[] {
-  if (!Array.isArray(rollup) || rollup.length === 0) return [];
-  return rollup.map((raw) => {
-    const c = raw as { name?: string; workflowName?: string; context?: string; conclusion?: string; state?: string; status?: string };
-    const baseName = c.name || c.context || "check";
-    const name = c.workflowName && c.workflowName !== baseName ? `${c.workflowName} / ${baseName}` : baseName;
-    const conclusion = (c.conclusion || c.state || c.status || "PENDING").toUpperCase();
-    return { name, status: normalizeCheckStatus(conclusion), raw: conclusion };
-  });
-}
-
 async function fetchGhWorkflowRuns(
   ref: ForgeRef,
   headSha: string | undefined,
@@ -134,120 +126,203 @@ function mergeChecks(primary: CheckItem[], fallbackRuns: CheckItem[]): CheckItem
 }
 
 async function fetchGitHubItem(ref: ForgeRef, cwd?: string): Promise<FetchResult<ForgeItem>> {
-  const repoArg = ghRepoArg(ref);
-  const baseArgs = repoArg ? ["-R", repoArg] : [];
-  const num = String(ref.number);
+  if (!ref.repo || !ref.repo.includes("/")) {
+    return { ok: false, error: `Invalid GitHub repository: ${ref.repo || "(none)"}` };
+  }
+  const slash = ref.repo.indexOf("/");
+  const owner = ref.repo.slice(0, slash);
+  const name = ref.repo.slice(slash + 1);
 
-  const prFields = [
-    "number", "title", "state", "isDraft", "url", "body",
-    "author", "labels", "assignees", "reviewDecision", "reviews",
-    "headRefName", "baseRefName", "headRefOid", "additions", "deletions", "changedFiles",
-    "createdAt", "updatedAt", "comments", "statusCheckRollup",
-  ].join(",");
+  const query = `query($owner: String!, $name: String!, $number: Int!) {
+    repository(owner: $owner, name: $name) {
+      issueOrPullRequest(number: $number) {
+        __typename
+        ... on Issue {
+          number title state url body createdAt updatedAt
+          author { login }
+          labels(first: 20) { nodes { name } }
+          assignees(first: 10) { nodes { login } }
+          comments(last: 20) { nodes { author { login } body createdAt } }
+        }
+        ... on PullRequest {
+          number title state isDraft url body createdAt updatedAt
+          author { login }
+          labels(first: 20) { nodes { name } }
+          assignees(first: 10) { nodes { login } }
+          reviewDecision headRefName baseRefName headRefOid additions deletions changedFiles
+          reviews(last: 15) { nodes { author { login } state body submittedAt } }
+          comments(last: 20) { nodes { author { login } body createdAt } }
+          commits(last: 1) {
+            nodes {
+              commit {
+                statusCheckRollup {
+                  contexts(first: 30) {
+                    nodes {
+                      __typename
+                      ... on CheckRun { name status conclusion checkSuite { workflowRun { workflow { name } } } }
+                      ... on StatusContext { context state }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }`;
 
-  const issueFields = [
-    "number", "title", "state", "url", "body",
-    "author", "labels", "assignees",
-    "createdAt", "updatedAt", "comments",
-  ].join(",");
+  const args = [
+    "api", "graphql",
+    "-f", `query=${query}`,
+    "-f", `owner=${owner}`,
+    "-f", `name=${name}`,
+    "-F", `number=${ref.number}`,
+  ];
+  if (ref.host && ref.host !== "github.com") {
+    args.push("--hostname", ref.host);
+  }
 
-  const tryPr = async (): Promise<FetchResult<ForgeItem>> => {
-    const res = await runCli("gh", ["pr", "view", num, ...baseArgs, "--json", prFields], { cwd });
-    if (!res.ok) return { ok: false, error: res.stderr };
-    const data = JSON.parse(res.stdout);
-    const rollupChecks = normalizeGhChecks(data.statusCheckRollup);
-    const workflowRuns = await fetchGhWorkflowRuns(ref, data.headRefOid, cwd);
-    const checks = mergeChecks(rollupChecks, workflowRuns);
-    const reviews: ReviewItem[] = (data.reviews || [])
-      .filter((r: { state?: string; body?: string }) => (r.state && r.state !== "PENDING") || (r.body && r.body.trim()))
-      .map((r: { author?: { login?: string }; state?: string; body?: string; submittedAt?: string }) => ({
-        author: r.author?.login || "unknown",
-        state: r.state || "COMMENTED",
-        body: r.body || "",
-        createdAt: r.submittedAt,
-      }));
-    return {
-      ok: true,
-      item: {
-        platform: "github",
-        kind: "pr",
-        number: data.number,
-        repo: ref.repo || "",
-        host: ref.host || "github.com",
-        title: data.title,
-        state: data.isDraft ? "DRAFT" : (data.state || "OPEN"),
-        url: data.url,
-        author: data.author?.login || "unknown",
-        labels: (data.labels || []).map((l: { name: string }) => l.name),
-        assignees: (data.assignees || []).map((a: { login: string }) => a.login),
-        branch: data.headRefName && data.baseRefName ? `${data.headRefName} -> ${data.baseRefName}` : null,
-        reviewDecision: data.reviewDecision || null,
-        diffStat: typeof data.additions === "number"
-          ? `+${data.additions} -${data.deletions} (${data.changedFiles} files)`
-          : null,
-        checks,
-        reviews,
-        body: data.body || "",
-        createdAt: data.createdAt,
-        updatedAt: data.updatedAt,
-        comments: (data.comments || []).map((c: { author?: { login?: string }; body?: string; createdAt?: string }) => ({
-          author: c.author?.login || "unknown",
-          body: c.body || "",
-          createdAt: c.createdAt,
-        })),
-      },
+  const res = await runCli("gh", args, { cwd, timeout: 15000 });
+  if (!res.stdout.trim()) {
+    return { ok: false, error: res.stderr || `Failed to fetch ${ref.repo}#${ref.number}` };
+  }
+
+  let node: Record<string, unknown> | null = null;
+  try {
+    const payload = JSON.parse(res.stdout) as {
+      data?: { repository?: { issueOrPullRequest?: Record<string, unknown> | null } | null };
+      errors?: Array<{ message?: string }>;
     };
-  };
+    node = payload.data?.repository?.issueOrPullRequest ?? null;
+    if (!node) {
+      const msg = payload.errors?.[0]?.message || `GitHub #${ref.number} not found in ${ref.repo}`;
+      return { ok: false, error: msg };
+    }
+  } catch {
+    return { ok: false, error: res.stderr || `Invalid JSON from gh for ${ref.repo}#${ref.number}` };
+  }
 
-  const tryIssue = async (): Promise<FetchResult<ForgeItem>> => {
-    const res = await runCli("gh", ["issue", "view", num, ...baseArgs, "--json", issueFields], { cwd });
-    if (!res.ok) return { ok: false, error: res.stderr };
-    const data = JSON.parse(res.stdout);
+  const isPr = node.__typename === "PullRequest";
+  const author = (node.author as { login?: string } | null)?.login || "unknown";
+  const labels = ((node.labels as { nodes?: Array<{ name: string }> } | null)?.nodes || []).map((l) => l.name);
+  const assignees = ((node.assignees as { nodes?: Array<{ login: string }> } | null)?.nodes || []).map((a) => a.login);
+  const comments: CommentItem[] = (
+    (node.comments as { nodes?: Array<{ author?: { login?: string }; body?: string; createdAt?: string }> } | null)?.nodes || []
+  ).map((c) => ({
+    author: c.author?.login || "unknown",
+    body: c.body || "",
+    createdAt: c.createdAt,
+  }));
+
+  if (!isPr) {
     return {
       ok: true,
       item: {
         platform: "github",
         kind: "issue",
-        number: data.number,
-        repo: ref.repo || "",
+        number: Number(node.number ?? ref.number),
+        repo: ref.repo,
         host: ref.host || "github.com",
-        title: data.title,
-        state: data.state || "OPEN",
-        url: data.url,
-        author: data.author?.login || "unknown",
-        labels: (data.labels || []).map((l: { name: string }) => l.name),
-        assignees: (data.assignees || []).map((a: { login: string }) => a.login),
+        title: String(node.title || ""),
+        state: String(node.state || "OPEN"),
+        url: String(node.url || ""),
+        author,
+        labels,
+        assignees,
         branch: null,
         reviewDecision: null,
         diffStat: null,
         checks: [],
-        body: data.body || "",
-        createdAt: data.createdAt,
-        updatedAt: data.updatedAt,
-        comments: (data.comments || []).map((c: { author?: { login?: string }; body?: string; createdAt?: string }) => ({
-          author: c.author?.login || "unknown",
-          body: c.body || "",
-          createdAt: c.createdAt,
-        })),
+        body: String(node.body || ""),
+        createdAt: node.createdAt as string | undefined,
+        updatedAt: node.updatedAt as string | undefined,
+        comments,
       },
     };
-  };
-
-  if (ref.kind === "pr") return tryPr();
-  if (ref.kind === "issue") {
-    const issueRes = await tryIssue();
-    if (issueRes.ok && typeof issueRes.item.url === "string" && issueRes.item.url.includes("/pull/")) {
-      const prRes = await tryPr();
-      if (prRes.ok) return prRes;
-    }
-    return issueRes;
   }
 
-  const prRes = await tryPr();
-  if (prRes.ok) return prRes;
-  const issueRes = await tryIssue();
-  if (issueRes.ok) return issueRes;
-  return { ok: false, error: issueRes.error || prRes.error };
+  const commits = (node.commits as {
+    nodes?: Array<{
+      commit?: {
+        statusCheckRollup?: {
+          contexts?: {
+            nodes?: Array<{
+              __typename?: string;
+              name?: string;
+              status?: string;
+              conclusion?: string;
+              context?: string;
+              state?: string;
+              checkSuite?: { workflowRun?: { workflow?: { name?: string } } };
+            }>;
+          };
+        };
+      };
+    }>;
+  } | null)?.nodes;
+  const rollupNodes = commits?.[0]?.commit?.statusCheckRollup?.contexts?.nodes || [];
+  const rollupChecks: CheckItem[] = rollupNodes.map((c) => {
+    const wfName = c.checkSuite?.workflowRun?.workflow?.name;
+    const baseName = c.name || c.context || "check";
+    const checkName = wfName && wfName !== baseName ? `${wfName} / ${baseName}` : baseName;
+    const raw = (c.conclusion || c.state || c.status || "PENDING").toUpperCase();
+    return { name: checkName, status: normalizeCheckStatus(raw), raw };
+  });
+
+  const prState = node.isDraft ? "DRAFT" : String(node.state || "OPEN");
+  // Only fetch Actions workflow runs when rollup is empty on an OPEN/DRAFT PR (e.g. fork PRs awaiting approval)
+  const workflowRuns =
+    rollupChecks.length === 0 && (prState === "OPEN" || prState === "DRAFT")
+      ? await fetchGhWorkflowRuns(ref, node.headRefOid as string | undefined, cwd)
+      : [];
+  const checks = mergeChecks(rollupChecks, workflowRuns);
+
+  const reviewNodes = (
+    (node.reviews as { nodes?: Array<{ author?: { login?: string }; state?: string; body?: string; submittedAt?: string }> } | null)?.nodes || []
+  );
+  const reviews: ReviewItem[] = reviewNodes
+    .filter((r) => (r.state && r.state !== "PENDING") || (r.body && r.body.trim()))
+    .map((r) => ({
+      author: r.author?.login || "unknown",
+      state: r.state || "COMMENTED",
+      body: r.body || "",
+      createdAt: r.submittedAt,
+    }));
+
+  const headRefName = node.headRefName as string | undefined;
+  const baseRefName = node.baseRefName as string | undefined;
+  const additions = node.additions as number | undefined;
+  const deletions = node.deletions as number | undefined;
+  const changedFiles = node.changedFiles as number | undefined;
+
+  return {
+    ok: true,
+    item: {
+      platform: "github",
+      kind: "pr",
+      number: Number(node.number ?? ref.number),
+      repo: ref.repo,
+      host: ref.host || "github.com",
+      title: String(node.title || ""),
+      state: prState,
+      url: String(node.url || ""),
+      author,
+      labels,
+      assignees,
+      branch: headRefName && baseRefName ? `${headRefName} -> ${baseRefName}` : null,
+      reviewDecision: (node.reviewDecision as string | null) || null,
+      diffStat: typeof additions === "number"
+        ? `+${additions} -${deletions ?? 0} (${changedFiles ?? 0} files)`
+        : null,
+      checks,
+      reviews,
+      body: String(node.body || ""),
+      createdAt: node.createdAt as string | undefined,
+      updatedAt: node.updatedAt as string | undefined,
+      comments,
+    },
+  };
 }
 
 async function fetchGitLabItem(ref: ForgeRef, cwd?: string): Promise<FetchResult<ForgeItem>> {
@@ -333,14 +408,68 @@ async function fetchGitLabItem(ref: ForgeRef, cwd?: string): Promise<FetchResult
   };
 }
 
+interface ItemCacheEntry {
+  item: ForgeItem;
+  ts: number;
+}
+
+const SHARED_CACHE_DIR = process.platform === "win32" ? os.tmpdir() : "/tmp";
+const ITEM_CACHE_PATH = path.join(SHARED_CACHE_DIR, "rex-forge-item-cache.json");
+const ITEM_CACHE_TTL_MS = 5 * 60 * 1000;
+const ITEM_CACHE_MAX_ENTRIES = 24;
+
+function readItemCache(): Record<string, ItemCacheEntry> {
+  try {
+    if (!fs.existsSync(ITEM_CACHE_PATH)) return {};
+    const parsed = JSON.parse(fs.readFileSync(ITEM_CACHE_PATH, "utf8")) as Record<string, ItemCacheEntry>;
+    const now = Date.now();
+    const fresh: Record<string, ItemCacheEntry> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && v.item && typeof v.ts === "number" && now - v.ts < ITEM_CACHE_TTL_MS) {
+        fresh[k] = v;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+}
+
+function writeItemCache(cache: Record<string, ItemCacheEntry>): void {
+  try {
+    const entries = Object.entries(cache)
+      .sort((a, b) => b[1].ts - a[1].ts)
+      .slice(0, ITEM_CACHE_MAX_ENTRIES);
+    fs.writeFileSync(ITEM_CACHE_PATH, JSON.stringify(Object.fromEntries(entries)), "utf8");
+  } catch {
+    // non-fatal
+  }
+}
+
 export async function fetchForgeItem(
   ref: ForgeRef,
-  opts: { cwd?: string } = {}
+  opts: { cwd?: string; forceRefresh?: boolean } = {}
 ): Promise<FetchResult<ForgeItem>> {
-  if (ref.platform === "gitlab") {
-    return fetchGitLabItem(ref, opts.cwd);
+  const cacheKey = getRefCacheKey(ref);
+  if (!opts.forceRefresh) {
+    const cache = readItemCache();
+    const hit = cache[cacheKey];
+    if (hit) {
+      return { ok: true, item: hit.item };
+    }
   }
-  return fetchGitHubItem(ref, opts.cwd);
+
+  const res =
+    ref.platform === "gitlab"
+      ? await fetchGitLabItem(ref, opts.cwd)
+      : await fetchGitHubItem(ref, opts.cwd);
+
+  if (res.ok) {
+    const cache = readItemCache();
+    cache[cacheKey] = { item: res.item, ts: Date.now() };
+    writeItemCache(cache);
+  }
+  return res;
 }
 
 export async function fetchForgeDiff(
@@ -391,9 +520,10 @@ function normalizeRefState(raw?: string | null, isDraft?: boolean): string | und
   return s;
 }
 
-const TITLE_CACHE_PATH = path.join(os.tmpdir(), "rex-forge-title-cache.json");
-const TITLE_CACHE_TTL_MS = 15 * 60 * 1000;
-const NEGATIVE_CACHE_TTL_MS = 2 * 60 * 1000;
+const TITLE_CACHE_PATH = path.join(SHARED_CACHE_DIR, "rex-forge-title-cache.json");
+const FRESH_POSITIVE_TTL_MS = 5 * 60 * 1000;
+const STALE_POSITIVE_TTL_MS = 24 * 60 * 60 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 30 * 60 * 1000;
 
 function readTitleCache(): Record<string, TitleCacheEntry> {
   try {
@@ -403,7 +533,7 @@ function readTitleCache(): Record<string, TitleCacheEntry> {
     const fresh: Record<string, TitleCacheEntry> = {};
     for (const [k, v] of Object.entries(parsed)) {
       if (!v || typeof v.exists !== "boolean" || typeof v.ts !== "number") continue;
-      const ttl = v.exists ? TITLE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
+      const ttl = v.exists ? STALE_POSITIVE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
       if (now - v.ts < ttl) {
         fresh[k] = v;
       }
@@ -411,6 +541,25 @@ function readTitleCache(): Record<string, TitleCacheEntry> {
     return fresh;
   } catch {
     return {};
+  }
+}
+
+function spawnBackgroundWarm(refs: ForgeRef[], cwd?: string): void {
+  if (refs.length === 0) return;
+  try {
+    const args = [CLI_BIN, "warm"];
+    if (cwd) args.push("--cwd", cwd);
+    const child = spawn(process.execPath, args, {
+      cwd: cwd || process.cwd(),
+      stdio: ["pipe", "ignore", "ignore"],
+      detached: true,
+      env: { ...process.env, PATH: buildSafePath() },
+    });
+    const payload = refs.map((r) => r.url || (r.repo ? `${r.repo}${r.platform === "gitlab" && r.kind === "mr" ? "!" : "#"}${r.number}` : r.raw)).join("\n");
+    child.stdin.end(payload);
+    child.unref();
+  } catch {
+    // non-fatal
   }
 }
 
@@ -684,16 +833,19 @@ async function batchVerifyGitLabRepo(
  */
 export async function enrichRefTitles(
   refs: ForgeRef[],
-  opts: { cwd?: string; limit?: number; timeout?: number; verify?: boolean } = {}
+  opts: { cwd?: string; limit?: number; timeout?: number; verify?: boolean; allowStale?: boolean } = {}
 ): Promise<ForgeRef[]> {
   const limit = opts.limit ?? 20;
   const timeout = opts.timeout ?? 4500;
   const verify = Boolean(opts.verify);
+  const allowStale = opts.allowStale !== false;
   const cache = readTitleCache();
+  const now = Date.now();
   let dirty = false;
 
   const candidates = verify ? refs.filter((r) => Boolean(r.repo)).slice(0, limit) : refs.slice(0, limit);
   const keep = new Map<ForgeRef, boolean>();
+  const staleRefs: ForgeRef[] = [];
   const ghGroups = new Map<string, { host: string; repo: string; refs: ForgeRef[] }>();
   const glGroups = new Map<string, { host: string; repo: string; kind: "issue" | "mr"; refs: ForgeRef[] }>();
 
@@ -704,13 +856,19 @@ export async function enrichRefTitles(
     }
     const cacheKey = getRefCacheKey(ref);
     const cached = cache[cacheKey];
-    if (cached && (!cached.exists || cached.state)) {
+    const cacheUsable = Boolean(cached && (!cached.exists || cached.state));
+    const isFresh = Boolean(
+      cached && (cached.exists ? now - cached.ts < FRESH_POSITIVE_TTL_MS : now - cached.ts < NEGATIVE_CACHE_TTL_MS)
+    );
+
+    if (cacheUsable && cached && (isFresh || allowStale)) {
       if (cached.exists) {
         if (cached.title) ref.title = cached.title;
         if (cached.state) ref.state = cached.state;
         if (ref.kind === "auto" && cached.kind) ref.kind = cached.kind;
         if (!ref.url && cached.url) ref.url = cached.url;
         keep.set(ref, true);
+        if (!isFresh) staleRefs.push(ref);
       } else {
         keep.set(ref, false);
       }
@@ -781,6 +939,9 @@ export async function enrichRefTitles(
   ]);
 
   if (dirty) writeTitleCache(cache);
+  if (allowStale && staleRefs.length > 0 && ghGroups.size === 0 && glGroups.size === 0) {
+    spawnBackgroundWarm(staleRefs, opts.cwd);
+  }
   if (!verify) return refs;
   return candidates.filter((ref) => keep.get(ref) === true);
 }

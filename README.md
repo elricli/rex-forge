@@ -10,10 +10,11 @@ Pick, select, or click any `#123`, `!45`, `owner/repo#123`, `group/sub/repo!45`,
 
 ## Features
 
-- **Dual-Platform, Zero Token Setup**: Reuses your authenticated `gh` (GitHub / GitHub Enterprise) and `glab` (GitLab / self-hosted GitLab with nested subgroups).
+- **Dual-Platform & Dual-VCS, Zero Token Setup**: Reuses your authenticated `gh` (GitHub / GitHub Enterprise) and `glab` (GitLab / self-hosted GitLab with nested subgroups). Auto-detects repositories from **Git** (`.git` & worktrees) and **Jujutsu** (`.jj` colocated, non-colocated, and secondary workspaces).
 - **Smart Picker (`cmd+shift+i`)**:
-  - Scans the current terminal pane for `#123`, `!45`, cross-repo references, and full URLs.
-  - Deduplicates shorthand + URL for the same item, verifies existence on GitHub/GitLab (filtering out non-existent placeholder numbers), fetches real Issue/PR/MR titles in parallel with a short-lived local cache, and renders clean compact entries.
+  - Scans the current terminal pane for `#123`, `!45`, cross-repo references, and full URLs (including CJK fullwidth punctuation boundaries).
+  - Deduplicates shorthand + URL, batch-verifies existence via GitHub GraphQL / GitLab API, and shows full titles with type, number, and state (`open` / `closed` / `merged` / `draft`).
+  - **Lua Hot-Path**: Cached picker opens run directly inside Rex's embedded Lua VM (< 5 ms, zero Node.js spawn), backed by stale-while-revalidate caching and background pre-warming in the watcher.
   - Supports typing any `#123`, `!45`, `owner/repo#123`, or URL directly — validates existence before opening a pane and shows an inline Rex error if not found.
 - **Auto-Preview Background Watcher**:
   - Auto-starts on Rex load (a single background process across all sessions).
@@ -21,8 +22,8 @@ Pick, select, or click any `#123`, `!45`, `owner/repo#123`, `group/sub/repo!45`,
 - **Single Reusable Pane per Tab**:
   - Picking or selecting different references in the same tab hot-reloads the existing preview pane via `SIGUSR1` instead of spawning cluttered splits.
 - **Interactive Detail & Diff TUI**:
-  - Displays status badges, author, branches, diff stats, review decision, labels, CI checks, Markdown body, and comments.
-  - Keys: `j/k` scroll, `d` toggle Diff, `o` open in browser, `c` copy URL, `r` refresh, `q` quit.
+  - Displays status badges, author, branches, diff stats, review decision, labels, GitHub Actions / CI checks, PR reviews, Markdown body, and comments (with 5-minute item caching for instant switching).
+  - Keys: `j/k` scroll, `d` toggle Diff, `o` open in browser, `c` copy URL, `r` force refresh, `q` quit.
 - **Zero Runtime Dependencies**: Native TypeScript (Node.js 22.18+, typechecked with TypeScript 7.1 RC via `pnpm`) + thin Rex Lua glue.
 
 ---

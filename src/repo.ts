@@ -79,6 +79,44 @@ function runGit(args: string[], cwd: string): string | null {
   }
 }
 
+function resolveJjGitDir(dir: string): string | null {
+  const dotJj = path.join(dir, ".jj");
+  try {
+    if (!fs.statSync(dotJj).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+
+  let jjRepoDir = path.join(dotJj, "repo");
+  try {
+    const repoStat = fs.statSync(jjRepoDir);
+    if (repoStat.isFile()) {
+      // Secondary jj workspace: .jj/repo is a file pointing to main .jj/repo
+      const target = fs.readFileSync(jjRepoDir, "utf8").trim();
+      if (!target) return null;
+      jjRepoDir = path.resolve(dotJj, target);
+    } else if (!repoStat.isDirectory()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const storeDir = path.join(jjRepoDir, "store");
+  const gitTargetFile = path.join(storeDir, "git_target");
+  try {
+    const target = fs.readFileSync(gitTargetFile, "utf8").trim();
+    if (target) {
+      return path.resolve(storeDir, target);
+    }
+  } catch {
+    // Fallback to default internal git store path
+  }
+
+  const internalGit = path.join(storeDir, "git");
+  return fs.existsSync(path.join(internalGit, "config")) ? internalGit : null;
+}
+
 function findGitDirFast(startDir: string): { rootDir: string; gitDir: string } | null {
   let dir = path.resolve(startDir);
   while (true) {
@@ -103,8 +141,14 @@ function findGitDirFast(startDir: string): { rootDir: string; gitDir: string } |
         }
       }
     } catch {
-      // not here, walk up
+      // not here, check .jj
     }
+
+    const jjGitDir = resolveJjGitDir(dir);
+    if (jjGitDir) {
+      return { rootDir: dir, gitDir: jjGitDir };
+    }
+
     const parent = path.dirname(dir);
     if (parent === dir) return null;
     dir = parent;

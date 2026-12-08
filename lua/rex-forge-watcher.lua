@@ -69,25 +69,9 @@ local function try_open(ctx, candidate, source)
   last_open_at = now
 
   local pwd = get_block_pwd(ctx.block_id, ctx.session_id)
-  local parse_argv = { NODE_BIN, CLI_BIN, "parse", candidate }
-  if pwd ~= "" then
-    table.insert(parse_argv, "--cwd")
-    table.insert(parse_argv, pwd)
-  end
-
-  local parsed = rex.exec(parse_argv, { timeout = 5 })
-  if not parsed or parsed.code ~= 0 or not parsed.stdout then
-    return
-  end
-
-  local ok, decoded = pcall(rex.json.decode, parsed.stdout)
-  if not ok or not decoded or not decoded.ok or not decoded.ref then
-    return
-  end
-
   local open_argv = {
     NODE_BIN, CLI_BIN, "open",
-    "--ref-json", rex.json.encode(decoded.ref),
+    candidate,
     "--mode", MODE,
     "--direction", DIRECTION,
     "--ratio", RATIO,
@@ -138,3 +122,49 @@ if WATCH_URL then
     end
   end)
 end
+
+-- Background pre-warm: keep title/state cache hot when agents finish turns or pwd changes
+local last_warm_by_block = {}
+
+local function prewarm_block(ctx)
+  if not ctx or not ctx.block_id then return end
+  local now = os.time()
+  local prev = last_warm_by_block[ctx.block_id] or 0
+  if (now - prev) < 8 then return end
+  last_warm_by_block[ctx.block_id] = now
+
+  local pwd = get_block_pwd(ctx.block_id, ctx.session_id)
+  local params = {
+    block_id = ctx.block_id,
+    format = "text",
+    trim = true,
+    unwrap = true,
+  }
+  if ctx.session_id then params.session_id = ctx.session_id end
+  local ok, fmt = pcall(rex.block.call, TERMINAL_CREATOR, "format", params)
+  if not ok or type(fmt) ~= "table" or type(fmt.content) ~= "string" or fmt.content == "" then
+    return
+  end
+
+  local argv = { NODE_BIN, CLI_BIN, "warm" }
+  if pwd ~= "" then
+    table.insert(argv, "--cwd")
+    table.insert(argv, pwd)
+  end
+  rex.exec(argv, { stdin = fmt.content, timeout = 6 })
+end
+
+rex.on("terminal.program_status_changed", function(ctx, ev)
+  local state = ev and ev.record and ev.record.state
+  if state == "idle" or state == "done" or state == "blocked" then
+    prewarm_block(ctx)
+  end
+end)
+
+rex.on("terminal.desktop_notification", function(ctx)
+  prewarm_block(ctx)
+end)
+
+rex.on("terminal.pwd_changed", function(ctx)
+  prewarm_block(ctx)
+end)
