@@ -41,6 +41,13 @@ export interface CommentItem {
   createdAt?: string;
 }
 
+export interface ReviewItem {
+  author: string;
+  state: string;
+  body: string;
+  createdAt?: string;
+}
+
 export interface ForgeItem {
   platform: Platform;
   kind: "issue" | "pr" | "mr";
@@ -57,6 +64,7 @@ export interface ForgeItem {
   reviewDecision: string | null;
   diffStat: string | null;
   checks: CheckItem[];
+  reviews?: ReviewItem[];
   body: string;
   createdAt?: string;
   updatedAt?: string;

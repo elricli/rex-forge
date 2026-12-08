@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { CheckItem, CommentItem, DiffResult, FetchResult, ForgeItem, ForgeRef } from "./types.ts";
+import type { CheckItem, CommentItem, DiffResult, FetchResult, ForgeItem, ForgeRef, ReviewItem } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -71,17 +71,66 @@ function glabRepoArg(ref: Pick<ForgeRef, "repo" | "host">): string | null {
   return ref.repo;
 }
 
+function normalizeCheckStatus(rawStatus: string): CheckItem["status"] {
+  const s = rawStatus.toUpperCase();
+  if (["SUCCESS", "NEUTRAL", "SKIPPED"].includes(s)) return "pass";
+  if (["FAILURE", "TIMED_OUT", "CANCELLED", "ERROR"].includes(s)) return "fail";
+  return "pending";
+}
+
 function normalizeGhChecks(rollup: unknown): CheckItem[] {
   if (!Array.isArray(rollup) || rollup.length === 0) return [];
   return rollup.map((raw) => {
-    const c = raw as { name?: string; context?: string; conclusion?: string; state?: string; status?: string };
-    const name = c.name || c.context || "check";
+    const c = raw as { name?: string; workflowName?: string; context?: string; conclusion?: string; state?: string; status?: string };
+    const baseName = c.name || c.context || "check";
+    const name = c.workflowName && c.workflowName !== baseName ? `${c.workflowName} / ${baseName}` : baseName;
     const conclusion = (c.conclusion || c.state || c.status || "PENDING").toUpperCase();
-    let status: CheckItem["status"] = "pending";
-    if (["SUCCESS", "NEUTRAL", "SKIPPED"].includes(conclusion)) status = "pass";
-    else if (["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "ERROR"].includes(conclusion)) status = "fail";
-    return { name, status, raw: conclusion };
+    return { name, status: normalizeCheckStatus(conclusion), raw: conclusion };
   });
+}
+
+async function fetchGhWorkflowRuns(
+  ref: ForgeRef,
+  headSha: string | undefined,
+  cwd?: string
+): Promise<CheckItem[]> {
+  if (!ref.repo || !headSha) return [];
+  const args = ["api", `repos/${ref.repo}/actions/runs?head_sha=${encodeURIComponent(headSha)}&per_page=15`];
+  if (ref.host && ref.host !== "github.com") {
+    args.push("--hostname", ref.host);
+  }
+  const res = await runCli("gh", args, { cwd, timeout: 6000 });
+  if (!res.ok) return [];
+  try {
+    const data = JSON.parse(res.stdout) as {
+      workflow_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }>;
+    };
+    return (data.workflow_runs || []).map((r) => {
+      const raw = (r.conclusion || r.status || "PENDING").toUpperCase();
+      return {
+        name: r.name || "Workflow",
+        status: normalizeCheckStatus(raw),
+        raw,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+function mergeChecks(primary: CheckItem[], fallbackRuns: CheckItem[]): CheckItem[] {
+  if (fallbackRuns.length === 0) return primary;
+  const seen = new Set(primary.map((c) => c.name.toLowerCase()));
+  const merged = [...primary];
+  for (const run of fallbackRuns) {
+    const key = run.name.toLowerCase();
+    const alreadyCovered = seen.has(key) || primary.some((c) => c.name.toLowerCase().startsWith(`${key} / `));
+    if (!alreadyCovered) {
+      seen.add(key);
+      merged.push(run);
+    }
+  }
+  return merged;
 }
 
 async function fetchGitHubItem(ref: ForgeRef, cwd?: string): Promise<FetchResult<ForgeItem>> {
@@ -91,8 +140,8 @@ async function fetchGitHubItem(ref: ForgeRef, cwd?: string): Promise<FetchResult
 
   const prFields = [
     "number", "title", "state", "isDraft", "url", "body",
-    "author", "labels", "assignees", "reviewDecision",
-    "headRefName", "baseRefName", "additions", "deletions", "changedFiles",
+    "author", "labels", "assignees", "reviewDecision", "reviews",
+    "headRefName", "baseRefName", "headRefOid", "additions", "deletions", "changedFiles",
     "createdAt", "updatedAt", "comments", "statusCheckRollup",
   ].join(",");
 
@@ -106,6 +155,17 @@ async function fetchGitHubItem(ref: ForgeRef, cwd?: string): Promise<FetchResult
     const res = await runCli("gh", ["pr", "view", num, ...baseArgs, "--json", prFields], { cwd });
     if (!res.ok) return { ok: false, error: res.stderr };
     const data = JSON.parse(res.stdout);
+    const rollupChecks = normalizeGhChecks(data.statusCheckRollup);
+    const workflowRuns = await fetchGhWorkflowRuns(ref, data.headRefOid, cwd);
+    const checks = mergeChecks(rollupChecks, workflowRuns);
+    const reviews: ReviewItem[] = (data.reviews || [])
+      .filter((r: { state?: string; body?: string }) => (r.state && r.state !== "PENDING") || (r.body && r.body.trim()))
+      .map((r: { author?: { login?: string }; state?: string; body?: string; submittedAt?: string }) => ({
+        author: r.author?.login || "unknown",
+        state: r.state || "COMMENTED",
+        body: r.body || "",
+        createdAt: r.submittedAt,
+      }));
     return {
       ok: true,
       item: {
@@ -125,7 +185,8 @@ async function fetchGitHubItem(ref: ForgeRef, cwd?: string): Promise<FetchResult
         diffStat: typeof data.additions === "number"
           ? `+${data.additions} -${data.deletions} (${data.changedFiles} files)`
           : null,
-        checks: normalizeGhChecks(data.statusCheckRollup),
+        checks,
+        reviews,
         body: data.body || "",
         createdAt: data.createdAt,
         updatedAt: data.updatedAt,
@@ -483,8 +544,117 @@ export async function verifyRef(
   return result;
 }
 
+async function batchVerifyGitHubRepo(
+  host: string,
+  repo: string,
+  refs: ForgeRef[],
+  cwd: string | undefined,
+  timeout: number
+): Promise<Map<ForgeRef, VerifyRefResult>> {
+  const results = new Map<ForgeRef, VerifyRefResult>();
+  const slash = repo.indexOf("/");
+  if (slash === -1) return results;
+  const owner = repo.slice(0, slash);
+  const name = repo.slice(slash + 1);
+
+  const aliases = refs.map(
+    (r, idx) =>
+      `n${idx}: issueOrPullRequest(number: ${r.number}) { __typename ... on Issue { title url } ... on PullRequest { title url } }`
+  );
+  const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${aliases.join(" ")} } }`;
+  const args = ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
+  if (host && host !== "github.com") {
+    args.push("--hostname", host);
+  }
+
+  const res = await runCli("gh", args, { cwd, timeout });
+  // gh api graphql exits non-zero on partial NOT_FOUND errors even when data.repository is populated
+  if (!res.stdout.trim()) return results;
+
+  try {
+    const payload = JSON.parse(res.stdout) as {
+      data?: {
+        repository?: Record<string, { __typename?: string; title?: string; url?: string } | null> | null;
+      };
+    };
+    const repoNode = payload.data?.repository;
+    if (!repoNode) {
+      for (const r of refs) {
+        results.set(r, { exists: false, definite: true, error: `Repository ${repo} not found on ${host}` });
+      }
+      return results;
+    }
+
+    refs.forEach((r, idx) => {
+      const node = repoNode[`n${idx}`];
+      if (!node) {
+        results.set(r, { exists: false, definite: true, error: `GitHub #${r.number} not found in ${repo}` });
+      } else {
+        results.set(r, {
+          exists: true,
+          definite: true,
+          title: node.title,
+          kind: node.__typename === "PullRequest" ? "pr" : "issue",
+          url: node.url,
+        });
+      }
+    });
+  } catch {
+    // fallback handled by caller
+  }
+  return results;
+}
+
+async function batchVerifyGitLabRepo(
+  host: string,
+  repo: string,
+  kind: "issue" | "mr",
+  refs: ForgeRef[],
+  cwd: string | undefined,
+  timeout: number
+): Promise<Map<ForgeRef, VerifyRefResult>> {
+  const results = new Map<ForgeRef, VerifyRefResult>();
+  const encoded = encodeURIComponent(repo);
+  const resource = kind === "mr" ? "merge_requests" : "issues";
+  const qs = refs.map((r) => `iids[]=${r.number}`).join("&");
+  const endpoint = `projects/${encoded}/${resource}?${qs}&per_page=50`;
+  const args = ["api", endpoint];
+  if (host && host !== "gitlab.com") {
+    args.push("--hostname", host);
+  }
+
+  const res = await runCli("glab", args, { cwd, timeout });
+  if (!res.ok) return results;
+
+  try {
+    const items = JSON.parse(res.stdout) as Array<{ iid?: number; title?: string; web_url?: string }>;
+    const byIid = new Map<number, { title?: string; web_url?: string }>();
+    for (const item of items) {
+      if (typeof item.iid === "number") byIid.set(item.iid, item);
+    }
+    const sigil = kind === "mr" ? "!" : "#";
+    for (const r of refs) {
+      const hit = byIid.get(r.number);
+      if (hit) {
+        results.set(r, {
+          exists: true,
+          definite: true,
+          title: hit.title,
+          kind,
+          url: hit.web_url,
+        });
+      } else {
+        results.set(r, { exists: false, definite: true, error: `GitLab ${sigil}${r.number} not found in ${repo}` });
+      }
+    }
+  } catch {
+    // ignore parse error
+  }
+  return results;
+}
+
 /**
- * Enrich up to `limit` references with their remote Issue/PR/MR titles in parallel,
+ * Enrich up to `limit` references with their remote Issue/PR/MR titles in batched requests,
  * backed by a short-lived tmp cache so repeated picker opens are instant.
  * When `verify` is true, non-existent or repo-less references are filtered out.
  */
@@ -492,47 +662,74 @@ export async function enrichRefTitles(
   refs: ForgeRef[],
   opts: { cwd?: string; limit?: number; timeout?: number; verify?: boolean } = {}
 ): Promise<ForgeRef[]> {
-  const limit = opts.limit ?? 8;
-  const timeout = opts.timeout ?? 2500;
+  const limit = opts.limit ?? 20;
+  const timeout = opts.timeout ?? 4500;
   const verify = Boolean(opts.verify);
   const cache = readTitleCache();
   let dirty = false;
 
   const candidates = verify ? refs.filter((r) => Boolean(r.repo)).slice(0, limit) : refs.slice(0, limit);
   const keep = new Map<ForgeRef, boolean>();
+  const ghGroups = new Map<string, { host: string; repo: string; refs: ForgeRef[] }>();
+  const glGroups = new Map<string, { host: string; repo: string; kind: "issue" | "mr"; refs: ForgeRef[] }>();
 
-  await Promise.allSettled(
-    candidates.map(async (ref) => {
-      if (!ref.repo) {
+  for (const ref of candidates) {
+    if (!ref.repo) {
+      keep.set(ref, false);
+      continue;
+    }
+    const cacheKey = getRefCacheKey(ref);
+    const cached = cache[cacheKey];
+    if (cached) {
+      if (cached.exists) {
+        if (cached.title) ref.title = cached.title;
+        if (ref.kind === "auto" && cached.kind) ref.kind = cached.kind;
+        if (!ref.url && cached.url) ref.url = cached.url;
+        keep.set(ref, true);
+      } else {
         keep.set(ref, false);
-        return;
       }
-      const cacheKey = getRefCacheKey(ref);
-      const cached = cache[cacheKey];
-      if (cached) {
-        if (cached.exists) {
-          if (cached.title) ref.title = cached.title;
-          if (ref.kind === "auto" && cached.kind) ref.kind = cached.kind;
-          if (!ref.url && cached.url) ref.url = cached.url;
-          keep.set(ref, true);
-        } else {
-          keep.set(ref, false);
-        }
-        return;
-      }
+      continue;
+    }
 
-      const fetched = await fetchRefVerification(ref, opts.cwd, timeout);
+    if (ref.platform === "github") {
+      const gk = `${ref.host}/${ref.repo}`.toLowerCase();
+      let g = ghGroups.get(gk);
+      if (!g) {
+        g = { host: ref.host, repo: ref.repo, refs: [] };
+        ghGroups.set(gk, g);
+      }
+      g.refs.push(ref);
+    } else {
+      const kind: "issue" | "mr" = ref.kind === "mr" ? "mr" : "issue";
+      const gk = `${ref.host}/${ref.repo}:${kind}`.toLowerCase();
+      let g = glGroups.get(gk);
+      if (!g) {
+        g = { host: ref.host, repo: ref.repo, kind, refs: [] };
+        glGroups.set(gk, g);
+      }
+      g.refs.push(ref);
+    }
+  }
+
+  const applyBatchResults = (batch: Map<ForgeRef, VerifyRefResult>, groupRefs: ForgeRef[]) => {
+    for (const ref of groupRefs) {
+      const fetched = batch.get(ref);
+      if (!fetched) {
+        // Transient network/timeout error: keep ref rather than silently hiding valid items
+        keep.set(ref, true);
+        continue;
+      }
       if (fetched.exists) {
         if (fetched.title) ref.title = fetched.title;
         if (ref.kind === "auto" && fetched.kind) ref.kind = fetched.kind;
         if (!ref.url && fetched.url) ref.url = fetched.url;
         keep.set(ref, true);
       } else {
-        keep.set(ref, false);
+        keep.set(ref, !fetched.definite);
       }
-
       if (fetched.definite) {
-        cache[cacheKey] = {
+        cache[getRefCacheKey(ref)] = {
           exists: fetched.exists,
           title: fetched.title,
           kind: fetched.kind,
@@ -542,8 +739,19 @@ export async function enrichRefTitles(
         };
         dirty = true;
       }
-    })
-  );
+    }
+  };
+
+  await Promise.allSettled([
+    ...Array.from(ghGroups.values()).map(async (g) => {
+      const batch = await batchVerifyGitHubRepo(g.host, g.repo, g.refs, opts.cwd, timeout);
+      applyBatchResults(batch, g.refs);
+    }),
+    ...Array.from(glGroups.values()).map(async (g) => {
+      const batch = await batchVerifyGitLabRepo(g.host, g.repo, g.kind, g.refs, opts.cwd, timeout);
+      applyBatchResults(batch, g.refs);
+    }),
+  ]);
 
   if (dirty) writeTitleCache(cache);
   if (!verify) return refs;

@@ -176,12 +176,12 @@ export function renderItemLines(item: ForgeItem, width = 80): string[] {
   lines.push("");
 
   for (const t of wrapPlainLine(item.title || "(untitled)", safeW)) {
-    lines.push(`${BOLD}${FG.white}${t}${RESET}`);
+    lines.push(`${BOLD}${t}${RESET}`);
   }
   lines.push("");
 
   const meta = [
-    `${DIM}Author:${RESET} ${FG.white}@${item.author}${RESET}`,
+    `${DIM}Author:${RESET} @${item.author}`,
     item.updatedAt ? `${DIM}Updated:${RESET} ${formatDate(item.updatedAt)}` : null,
   ].filter((x): x is string => Boolean(x));
   lines.push(meta.join("   "));
@@ -214,14 +214,44 @@ export function renderItemLines(item: ForgeItem, width = 80): string[] {
     if (pass) summaryParts.push(`${FG.green}✓ ${pass} passed${RESET}`);
     if (fail) summaryParts.push(`${FG.red}✗ ${fail} failed${RESET}`);
     if (pending) summaryParts.push(`${FG.yellow}○ ${pending} pending${RESET}`);
-    lines.push(`${DIM}Checks:${RESET} ${summaryParts.join("  ")}`);
-    for (const c of item.checks.filter((x) => x.status === "fail").slice(0, 5)) {
-      lines.push(`  ${FG.red}✗ ${c.name}${RESET} ${DIM}(${c.raw})${RESET}`);
+    lines.push(`${DIM}Actions / Checks:${RESET} ${summaryParts.join("  ")}`);
+    for (const c of item.checks.slice(0, 12)) {
+      if (c.status === "pass") {
+        lines.push(`  ${FG.green}✓ ${c.name}${RESET} ${DIM}(${c.raw})${RESET}`);
+      } else if (c.status === "fail") {
+        lines.push(`  ${FG.red}✗ ${c.name}${RESET} ${DIM}(${c.raw})${RESET}`);
+      } else {
+        lines.push(`  ${FG.yellow}○ ${c.name}${RESET} ${DIM}(${c.raw})${RESET}`);
+      }
+    }
+    if (item.checks.length > 12) {
+      lines.push(`  ${DIM}... and ${item.checks.length - 12} more checks${RESET}`);
     }
   }
 
   lines.push(sep);
   lines.push(...renderMarkdownBlock(item.body, safeW));
+
+  if (item.reviews?.length) {
+    lines.push("");
+    lines.push(sep);
+    lines.push(`${BOLD}${FG.yellow}Reviews (${item.reviews.length})${RESET}`);
+    for (const r of item.reviews.slice(-10)) {
+      const stateColor =
+        r.state === "APPROVED"
+          ? FG.green
+          : r.state === "CHANGES_REQUESTED"
+            ? FG.red
+            : FG.yellow;
+      lines.push("");
+      lines.push(
+        `${BOLD}${FG.cyan}@${r.author}${RESET} ${stateColor}[${r.state}]${RESET} ${DIM}· ${formatDate(r.createdAt)}${RESET}`
+      );
+      if (r.body && r.body.trim()) {
+        lines.push(...renderMarkdownBlock(r.body, safeW));
+      }
+    }
+  }
 
   if (item.comments?.length) {
     lines.push("");

@@ -218,8 +218,8 @@ rex.action{
 
   if #refs == 0 then
     local manual = rex.ui.input{
-      title = "Open Issue / PR / MR",
-      placeholder = "Enter #123, !45, owner/repo#123, or full URL",
+      title = "Open #123 / !45 / URL",
+      placeholder = "#123, !45, or URL",
     }
     if manual and manual ~= "" then
       open_ref(ctx, manual, false, pwd)
@@ -259,7 +259,7 @@ rex.action{
   end
 
   local choice = rex.ui.pick{
-    title = "Pick Issue / PR / MR (or type #123 / !45 / URL)",
+    title = "Pick #123 / !45 / URL",
     items = items,
     allow_other = true,
   }
@@ -282,8 +282,8 @@ rex.action{
   run = function(ctx)
   local pwd = get_block_pwd(ctx.block_id, ctx.session_id)
   local input = rex.ui.input{
-    title = "Open Issue / PR / MR",
-    placeholder = "#123, !45, owner/repo#123, or URL",
+    title = "Open #123 / !45 / URL",
+    placeholder = "#123, !45, or URL",
   }
   if input and input ~= "" then
     open_ref(ctx, input, false, pwd)
