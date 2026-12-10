@@ -11,8 +11,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_BIN = path.resolve(__dirname, "..", "bin", "rex-forge.ts");
 
 function buildSafePath(): string {
-  const home = os.homedir();
   const current = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  if (process.platform === "win32") {
+    const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const extras = [
+      path.join(programFiles, "GitHub CLI"),
+      path.join(programFiles, "glab"),
+      path.join(localAppData, "Programs", "gh"),
+    ];
+    for (const dir of extras) {
+      if (!current.some((c) => c.toLowerCase() === dir.toLowerCase())) current.push(dir);
+    }
+    return current.join(path.delimiter);
+  }
+  const home = os.homedir();
   const extras = [
     "/opt/homebrew/bin",
     "/usr/local/bin",

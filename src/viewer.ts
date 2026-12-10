@@ -22,9 +22,23 @@ function openInBrowser(url: string): void {
 
 function copyToClipboard(text: string): void {
   if (!text) return;
-  const cmd = process.platform === "darwin" ? "pbcopy" : "xclip";
-  const args = process.platform === "darwin" ? [] : ["-selection", "clipboard"];
+  let cmd: string;
+  let args: string[];
+  if (process.platform === "darwin") {
+    cmd = "pbcopy";
+    args = [];
+  } else if (process.platform === "win32") {
+    cmd = "clip";
+    args = [];
+  } else if (process.env.WAYLAND_DISPLAY) {
+    cmd = "wl-copy";
+    args = [];
+  } else {
+    cmd = "xclip";
+    args = ["-selection", "clipboard"];
+  }
   const child = spawn(cmd, args, { stdio: ["pipe", "ignore", "ignore"] });
+  child.on("error", () => {});
   child.stdin.write(text);
   child.stdin.end();
 }
@@ -205,8 +219,30 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
   process.stdin.resume();
   process.stdin.setEncoding("utf8");
 
+  let stateWatcher: fs.FSWatcher | null = null;
+  let lastStateKey = currentRef.key;
+
+  const reloadFromStateFile = (): void => {
+    if (!stateFile || !fs.existsSync(stateFile)) return;
+    try {
+      const next = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<PaneState>;
+      if (next.ref && (next.ref.key !== lastStateKey || next.cwd !== currentCwd)) {
+        lastStateKey = next.ref.key;
+        currentRef = next.ref;
+        if (next.cwd) currentCwd = next.cwd;
+        void loadCurrent();
+      }
+    } catch {
+      // ignore malformed state
+    }
+  };
+
   const cleanup = (): void => {
     stopSpinner();
+    if (stateWatcher) {
+      stateWatcher.close();
+      stateWatcher = null;
+    }
     process.stdout.write("\x1b[?25h\x1b[?1049l");
     try {
       process.stdin.setRawMode(false);
@@ -231,19 +267,30 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     draw();
   });
 
-  process.on("SIGUSR1", () => {
-    if (!stateFile || !fs.existsSync(stateFile)) return;
-    try {
-      const next = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<PaneState>;
-      if (next.ref) {
-        currentRef = next.ref;
-        if (next.cwd) currentCwd = next.cwd;
-        void loadCurrent();
+  if (process.platform !== "win32") {
+    process.on("SIGUSR1", () => {
+      if (!stateFile || !fs.existsSync(stateFile)) return;
+      try {
+        const next = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<PaneState>;
+        if (next.ref) {
+          lastStateKey = next.ref.key;
+          currentRef = next.ref;
+          if (next.cwd) currentCwd = next.cwd;
+          void loadCurrent();
+        }
+      } catch {
+        // ignore malformed state
       }
+    });
+  } else if (stateFile && fs.existsSync(stateFile)) {
+    try {
+      stateWatcher = fs.watch(stateFile, () => {
+        reloadFromStateFile();
+      });
     } catch {
-      // ignore malformed state
+      // non-fatal
     }
-  });
+  }
 
   process.stdin.on("data", (key: string) => {
     const { rows } = getSize();

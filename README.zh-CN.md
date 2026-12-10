@@ -29,7 +29,7 @@
   - 拉取详情与 Diff 时展示盲文 Loading 动画与已耗时计数，状态一目了然。
   - 展示状态徽章、作者、分支、Diff 统计、Review 状态、Labels、GitHub Actions / CI Checks、PR Reviews、Markdown 正文与评论（带 5 分钟详情缓存，来回切换秒开）。
   - 快捷键：`j/k` 滚动、`d` 切换 Diff、`o` 浏览器打开、`c` 复制链接、`r` 强制刷新、`q` 退出。
-- **零运行时依赖**：原生 TypeScript（Node.js 22.18+ 直接运行，开发期通过 `pnpm` + TypeScript 7.1 RC 类型检查）+ 极薄 Rex Lua 胶水层。
+- **零运行时依赖 & 跨平台支持**：原生 TypeScript（Node.js 22.18+ 直接运行，开发期通过 `pnpm` + TypeScript 7.1 RC 类型检查）+ 极薄 Rex Lua 胶水层。完整支持 **macOS / Windows / Linux**（Windows 自动适配 `%APPDATA%\rex`、`fs.watch` 热刷新、PowerShell 后台 watcher 与 `clip` 剪贴板）。
 
 ---
 
@@ -83,8 +83,9 @@ rex.bind("cmd+shift+m", "forge_mine")
 
 | Action | 说明 |
 | --- | --- |
-| `forge_pick` | 从当前终端 Pane 拾取 Issue / PR / MR（`cmd+shift+i`） |
-| `forge_mine` | 查看当前仓库我创建的 / 指派给我的 / 参与的 Issue & PR/MR（`cmd+shift+m`） |
+| `forge_pick` | 从当前终端 Pane 拾取 Issue / PR / MR（macOS `cmd+shift+i`，Windows/Linux `ctrl+shift+i`） |
+| `forge_mine` | 查看当前仓库我创建的 / 指派给我的 / 参与的 Issue & PR/MR（macOS `cmd+shift+m`，Windows/Linux `ctrl+shift+m`） |
+| `forge_settings` | 交互式设置面板（修改快捷键、预览模式、分屏方向/比例、watcher 开关及 `node`/`bun` 运行时） |
 | `forge_input` | 手动输入 Issue / PR / MR 编号或 URL |
 | `forge_watcher_start` | 启动或重启后台自动预览 watcher |
 | `forge_watcher_stop` | 停止后台 watcher |

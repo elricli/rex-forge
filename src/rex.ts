@@ -105,7 +105,8 @@ export function openInRexPane({
           stateFile,
           JSON.stringify({ ...state, ref, cwd }, null, 2)
         );
-        if (state.pid) {
+        // On Unix, notify viewer immediately via SIGUSR1; on Windows, viewer watches stateFile via fs.watch
+        if (state.pid && process.platform !== "win32") {
           process.kill(state.pid, "SIGUSR1");
         }
 

@@ -11,6 +11,10 @@ const MARKER = "-- rex-forge: GitHub/GitLab issue & PR/MR preview pane";
 
 function resolveInitLua(): string {
   if (process.env.REX_CONFIG) return process.env.REX_CONFIG;
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "rex", "init.lua");
+  }
   if (process.env.XDG_CONFIG_HOME) {
     return path.join(process.env.XDG_CONFIG_HOME, "rex", "init.lua");
   }
@@ -18,7 +22,9 @@ function resolveInitLua(): string {
 }
 
 function main(): void {
-  const key = process.argv[2] || "cmd+shift+i";
+  const defaultPickKey = process.platform === "darwin" ? "cmd+shift+i" : "ctrl+shift+i";
+  const defaultMineKey = process.platform === "darwin" ? "cmd+shift+m" : "ctrl+shift+m";
+  const key = process.argv[2] || defaultPickKey;
   const initPath = resolveInitLua();
   fs.mkdirSync(path.dirname(initPath), { recursive: true });
 
@@ -38,7 +44,7 @@ function main(): void {
     MARKER,
     `dofile(${JSON.stringify(LUA_ENTRY)})`,
     `rex.bind(${JSON.stringify(key)}, "forge_pick")`,
-    `rex.bind("cmd+shift+m", "forge_mine")`,
+    `rex.bind(${JSON.stringify(defaultMineKey)}, "forge_mine")`,
     "",
   ].join("\n");
 

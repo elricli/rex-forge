@@ -5,18 +5,21 @@
 --   1. terminal.selection_copied: selecting a concise #123, !45, owner/repo#123, or GitHub/GitLab URL
 --   2. terminal.url_clicked: clicking a GitHub/GitLab issue, PR, or MR link
 
+local IS_WIN = (package.config:sub(1, 1) == "\\") or (os.getenv("OS") == "Windows_NT")
+local SEP = IS_WIN and "\\" or "/"
+
 local function script_dir()
   local src = debug.getinfo(1, "S").source
   if src:sub(1, 1) == "@" then
     src = src:sub(2)
   end
-  return src:match("^(.*)/[^/]+$") or "."
+  return src:match("^(.*)[/\\][^/\\]+$") or "."
 end
 
 local LUA_DIR = script_dir()
-local REPO_ROOT = LUA_DIR:match("^(.*)/[^/]+$") or "."
+local REPO_ROOT = LUA_DIR:match("^(.*)[/\\][^/\\]+$") or "."
 local NODE_BIN = os.getenv("REX_FORGE_NODE") or "node"
-local CLI_BIN = os.getenv("REX_FORGE_CLI") or (REPO_ROOT .. "/bin/rex-forge.ts")
+local CLI_BIN = os.getenv("REX_FORGE_CLI") or (REPO_ROOT .. SEP .. "bin" .. SEP .. "rex-forge.ts")
 local MODE = os.getenv("REX_FORGE_MODE") or "split"
 local DIRECTION = os.getenv("REX_FORGE_DIRECTION") or "right"
 local RATIO = os.getenv("REX_FORGE_RATIO") or "0.42"

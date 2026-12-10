@@ -117,9 +117,23 @@ function openInBrowser(url: string): void {
 
 function copyToClipboard(text: string): void {
   if (!text) return;
-  const cmd = process.platform === "darwin" ? "pbcopy" : "xclip";
-  const args = process.platform === "darwin" ? [] : ["-selection", "clipboard"];
+  let cmd: string;
+  let args: string[];
+  if (process.platform === "darwin") {
+    cmd = "pbcopy";
+    args = [];
+  } else if (process.platform === "win32") {
+    cmd = "clip";
+    args = [];
+  } else if (process.env.WAYLAND_DISPLAY) {
+    cmd = "wl-copy";
+    args = [];
+  } else {
+    cmd = "xclip";
+    args = ["-selection", "clipboard"];
+  }
   const child = spawn(cmd, args, { stdio: ["pipe", "ignore", "ignore"] });
+  child.on("error", () => {});
   child.stdin.write(text);
   child.stdin.end();
 }

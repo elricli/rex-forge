@@ -29,7 +29,7 @@ Pick, select, or click any `#123`, `!45`, `owner/repo#123`, `group/sub/repo!45`,
   - Animated loading spinner with elapsed timer while fetching details or diffs.
   - Displays status badges, author, branches, diff stats, review decision, labels, GitHub Actions / CI checks, PR reviews, Markdown body, and comments (with 5-minute item caching for instant switching).
   - Keys: `j/k` scroll, `d` toggle Diff, `o` open in browser, `c` copy URL, `r` force refresh, `q` quit.
-- **Zero Runtime Dependencies**: Native TypeScript (Node.js 22.18+, typechecked with TypeScript 7.1 RC via `pnpm`) + thin Rex Lua glue.
+- **Zero Runtime Dependencies & Cross-Platform**: Native TypeScript (Node.js 22.18+, typechecked with TypeScript 7.1 RC via `pnpm`) + thin Rex Lua glue. Works on **macOS, Windows, and Linux** (`%APPDATA%\rex` + `fs.watch` hot-reload + PowerShell watcher on Windows, `pbcopy`/`clip`/`wl-copy`/`xclip` clipboard).
 
 ---
 
@@ -83,8 +83,9 @@ rex.bind("cmd+shift+m", "forge_mine")
 
 | Action | Description |
 | --- | --- |
-| `forge_pick` | Pick an Issue / PR / MR from the current pane (`cmd+shift+i`) |
-| `forge_mine` | Browse your created, assigned, and involved Issues & PRs/MRs (`cmd+shift+m`) |
+| `forge_pick` | Pick an Issue / PR / MR from the current pane (`cmd+shift+i` on macOS, `ctrl+shift+i` on Windows/Linux) |
+| `forge_mine` | Browse your created, assigned, and involved Issues & PRs/MRs (`cmd+shift+m` on macOS, `ctrl+shift+m` on Windows/Linux) |
+| `forge_settings` | Interactive settings menu (hotkeys, preview mode, split layout, watcher, and `node`/`bun` runtime) |
 | `forge_input` | Type an Issue / PR / MR number or URL manually |
 | `forge_watcher_start` | Start or restart the background auto-preview watcher |
 | `forge_watcher_stop` | Stop the background watcher |
