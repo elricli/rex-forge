@@ -194,7 +194,12 @@ async function main(): Promise<void> {
       return;
     }
     const { runMineTui } = await import("../src/mine.ts");
-    await runMineTui({ repoContext, cwd });
+    await runMineTui({
+      repoContext,
+      cwd,
+      returnBlockId: flagStr(flags, "return-block"),
+      sessionId: flagStr(flags, "session"),
+    });
     return;
   }
 
@@ -207,6 +212,8 @@ async function main(): Promise<void> {
         ref: state.ref,
         cwd: state.cwd || cwd,
         stateFile,
+        returnBlockId: state.returnBlockId || undefined,
+        sessionId: state.sessionId || undefined,
       });
       return;
     }

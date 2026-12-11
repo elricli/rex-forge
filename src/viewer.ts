@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { spawn } from "node:child_process";
 import { fetchForgeItem, fetchForgeDiff } from "./forge.ts";
 import { renderItemLines, renderDiffLines } from "./render.ts";
+import { focusRexBlock } from "./rex.ts";
 import type { ForgeItem, ForgeRef, PaneState } from "./types.ts";
 
 const RESET = "\x1b[0m";
@@ -47,11 +48,15 @@ export interface ViewerOptions {
   ref: ForgeRef;
   cwd?: string;
   stateFile?: string;
+  returnBlockId?: string;
+  sessionId?: string;
 }
 
-export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise<void> {
+export async function runViewer({ ref, cwd, stateFile, returnBlockId, sessionId }: ViewerOptions): Promise<void> {
   let currentRef: ForgeRef = ref;
   let currentCwd = cwd || process.cwd();
+  let currentReturnBlockId: string | null = returnBlockId || null;
+  let currentSessionId: string | null = sessionId || null;
   let currentItem: ForgeItem | null = null;
   let mode: "detail" | "diff" = "detail";
   let lines: string[] = [];
@@ -149,6 +154,14 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     }
   };
 
+  const setTerminalTitle = (): void => {
+    if (!isTty) return;
+    const sigil = currentRef.platform === "gitlab" && currentRef.kind === "mr" ? "!" : "#";
+    const base = currentRef.repo ? currentRef.repo.split("/").pop() || currentRef.repo : currentRef.platform;
+    const title = `${base}${sigil}${currentRef.number}`.replace(/[\x00-\x1f\x7f]/g, "");
+    process.stdout.write(`\x1b]0;${title}\x07`);
+  };
+
   const loadCurrent = async (forceRefresh = false): Promise<void> => {
     const seq = ++loadSeq;
     const sigil = currentRef.platform === "gitlab" && currentRef.kind === "mr" ? "!" : "#";
@@ -156,6 +169,7 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     mode = "detail";
     scroll = 0;
     statusMessage = "";
+    setTerminalTitle();
     startSpinner(`${currentRef.repo || currentRef.host}${sigil}${currentRef.number}`);
 
     const res = await fetchForgeItem(currentRef, { cwd: currentCwd, forceRefresh });
@@ -226,6 +240,8 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     if (!stateFile || !fs.existsSync(stateFile)) return;
     try {
       const next = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<PaneState>;
+      if (next.returnBlockId !== undefined) currentReturnBlockId = next.returnBlockId;
+      if (next.sessionId !== undefined) currentSessionId = next.sessionId;
       if (next.ref && (next.ref.key !== lastStateKey || next.cwd !== currentCwd)) {
         lastStateKey = next.ref.key;
         currentRef = next.ref;
@@ -251,13 +267,16 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
     }
   };
 
-  const exitViewer = (code = 0): void => {
+  const exitViewer = (code = 0, restoreFocus = true): void => {
     cleanup();
+    if (restoreFocus && currentReturnBlockId) {
+      focusRexBlock(currentSessionId, currentReturnBlockId);
+    }
     process.exit(code);
   };
 
-  process.on("SIGINT", () => exitViewer(0));
-  process.on("SIGTERM", () => exitViewer(0));
+  process.on("SIGINT", () => exitViewer(0, true));
+  process.on("SIGTERM", () => exitViewer(0, false));
 
   process.stdout.on("resize", () => {
     if (!currentItem) return;
@@ -272,6 +291,8 @@ export async function runViewer({ ref, cwd, stateFile }: ViewerOptions): Promise
       if (!stateFile || !fs.existsSync(stateFile)) return;
       try {
         const next = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Partial<PaneState>;
+        if (next.returnBlockId !== undefined) currentReturnBlockId = next.returnBlockId;
+        if (next.sessionId !== undefined) currentSessionId = next.sessionId;
         if (next.ref) {
           lastStateKey = next.ref.key;
           currentRef = next.ref;

@@ -57,6 +57,20 @@ function isBlockAlive(sessionId: string | null, blockId: string | null): boolean
   }
 }
 
+export function focusRexBlock(sessionId?: string | null, blockId?: string | null): void {
+  if (!blockId) return;
+  const targetSession = sessionId || process.env.REX_BLOCK || null;
+  const args = targetSession ? ["api", "call", "-s", targetSession] : ["api", "call"];
+  try {
+    execFileSync("rex", [...args, "session.focus_block", JSON.stringify({ block_id: blockId })], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 1500,
+    });
+  } catch {
+  }
+}
+
 export function getBlockWindowId(sessionId: string | null, blockId?: string): string | null {
   if (!blockId) return null;
   try {
@@ -101,9 +115,17 @@ export function openInRexPane({
     try {
       const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as PaneState;
       if (state.blockId && isProcessAlive(state.pid) && isBlockAlive(targetSession, state.blockId)) {
+        const nextReturnBlockId =
+          mode === "floating" && anchorBlockId ? anchorBlockId : state.returnBlockId;
+        const nextSessionId =
+          mode === "floating" ? (targetSession || state.sessionId || null) : state.sessionId;
         fs.writeFileSync(
           stateFile,
-          JSON.stringify({ ...state, ref, cwd }, null, 2)
+          JSON.stringify(
+            { ...state, ref, cwd, returnBlockId: nextReturnBlockId, sessionId: nextSessionId },
+            null,
+            2
+          )
         );
         // On Unix, notify viewer immediately via SIGUSR1; on Windows, viewer watches stateFile via fs.watch
         if (state.pid && process.platform !== "win32") {
@@ -127,7 +149,14 @@ export function openInRexPane({
   }
 
   // 2. Write initial state and spawn a new Rex pane (split or floating layer)
-  const initialState: PaneState = { ref, cwd, blockId: null, pid: null };
+  const initialState: PaneState = {
+    ref,
+    cwd,
+    blockId: null,
+    pid: null,
+    returnBlockId: mode === "floating" ? (anchorBlockId || null) : null,
+    sessionId: mode === "floating" ? targetSession : null,
+  };
   fs.writeFileSync(stateFile, JSON.stringify(initialState, null, 2));
 
   const viewerCommand = [
@@ -220,13 +249,21 @@ export function openMineInRexPane({
   const resolvedWindow = getBlockWindowId(targetSession, anchorBlockId);
   const label = `Mine · ${repoLabel.split("/").pop() || repoLabel}`;
 
+  const command = [process.execPath, CLI_BIN, "mine", "--cwd", cwd];
+  if (mode === "floating" && anchorBlockId) {
+    command.push("--return-block", anchorBlockId);
+    if (targetSession) {
+      command.push("--session", targetSession);
+    }
+  }
+
   const blockSpec = {
     block: {
       flavor: "com.superlogical.terminal.shell",
       label,
       options: {
         shell: "none",
-        command: [process.execPath, CLI_BIN, "mine", "--cwd", cwd],
+        command,
         cwd,
         exit: {
           on_completion: true,

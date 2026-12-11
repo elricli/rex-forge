@@ -85,6 +85,8 @@ export interface PaneState {
   cwd: string;
   blockId: string | null;
   pid: number | null;
+  returnBlockId?: string | null;
+  sessionId?: string | null;
 }
 
 export type ForgeRelation = "assigned" | "created" | "review" | "involved";

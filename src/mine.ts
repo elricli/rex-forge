@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { fetchForgeDiff, fetchForgeItem, fetchMyForgeItems } from "./forge.ts";
 import { renderDiffLines, renderItemLines } from "./render.ts";
+import { focusRexBlock } from "./rex.ts";
 import type { ForgeItem, MyForgeItem, RepoContext } from "./types.ts";
 
 const RESET = "\x1b[0m";
@@ -141,9 +142,11 @@ function copyToClipboard(text: string): void {
 export interface MineTuiOptions {
   repoContext: RepoContext;
   cwd: string;
+  returnBlockId?: string;
+  sessionId?: string;
 }
 
-export async function runMineTui({ repoContext, cwd }: MineTuiOptions): Promise<void> {
+export async function runMineTui({ repoContext, cwd, returnBlockId, sessionId }: MineTuiOptions): Promise<void> {
   const isTty = Boolean(process.stdout.isTTY && process.stdin.isTTY);
 
   let viewerLogin = "me";
@@ -513,7 +516,9 @@ export async function runMineTui({ repoContext, cwd }: MineTuiOptions): Promise<
     return;
   }
 
-  process.stdout.write("\x1b[?1049h\x1b[?25l");
+  const shortRepo = repoContext.repo.split("/").pop() || repoContext.repo;
+  const terminalTitle = `Mine · ${shortRepo}`.replace(/[\x00-\x1f\x7f]/g, "");
+  process.stdout.write(`\x1b[?1049h\x1b[?25l\x1b]0;${terminalTitle}\x07`);
   process.stdin.setRawMode(true);
   process.stdin.resume();
   process.stdin.setEncoding("utf8");
@@ -529,13 +534,16 @@ export async function runMineTui({ repoContext, cwd }: MineTuiOptions): Promise<
     }
   };
 
-  const exitTui = (code = 0): void => {
+  const exitTui = (code = 0, restoreFocus = true): void => {
     cleanup();
+    if (restoreFocus && returnBlockId) {
+      focusRexBlock(sessionId, returnBlockId);
+    }
     process.exit(code);
   };
 
-  process.on("SIGINT", () => exitTui(0));
-  process.on("SIGTERM", () => exitTui(0));
+  process.on("SIGINT", () => exitTui(0, true));
+  process.on("SIGTERM", () => exitTui(0, false));
 
   process.stdout.on("resize", () => {
     if (detailItem) {
